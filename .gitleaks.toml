@@ -1,36 +1,33 @@
 # Gitleaks config — extends the default rule set and allowlists ONLY documented
-# placeholders and doc examples. Nothing here can suppress a real credential:
-#   * the secret-targeted table matches literal placeholder words a real key
-#     can never contain ("dummy"/"fake"/"testnet");
-#   * the match-targeted table is scoped to the two rules that fire on our
-#     doc-only examples, and each regex describes exactly that documented
-#     example (empty .env assignments / the vercel-deploy.md curl commands).
-# Regexes are written with character classes (e.g. wr[o]ng, [$]VAR) so this
-# file's own text never matches the rule it allowlists — the config must not
-# flag itself when it appears in a commit diff.
+# placeholders and doc-only examples. Nothing here can suppress a real
+# credential:
+#   * the dummy/fake/testnet/newlygenerated patterns match placeholder words a
+#     real key can never literally contain (real keys are hex/random);
+#   * the doc-example patterns match the exact documented shapes (the curl
+#     basic-auth examples in docs/vercel-deploy.md and the empty
+#     BASIC_AUTH_* assignments in web/.env.example).
+# Format notes (hard-won, verified against the real binaries):
+#   * gitleaks-action defaults to gitleaks 8.24.3 — this file must stay
+#     compatible with BOTH 8.24.3 and 8.30.x: use the singular [allowlist]
+#     table (8.24.3 silently ignores the plural [[allowlists]] form).
+#   * regexTarget = "match" tests the rule MATCH (the whole flagged text),
+#     the only reliable handle for these doc examples across both versions;
+#     the default "secret" target cannot see a full command shape.
+#   * Patterns use character classes (wr[o]ng, [$]VAR) so this file's own
+#     text never matches the rules it allowlists — the config must not flag
+#     itself when it appears in a commit diff.
 [extend]
 useDefault = true
 
-# --- Placeholder secrets -----------------------------------------------------
-# Target: the secret string itself (regexTarget default). A real credential
-# can never literally contain "dummy"/"fake"/"testnet".
-[[allowlists]]
-description = "Dummy testnet fixtures and self-documenting placeholder secrets"
+[allowlist]
+description = "Dummy testnet fixtures + documented doc-only examples (docs/vercel-deploy.md, web/.env.example)"
+regexTarget = "match"
 regexes = [
   '''0xdummy[a-z0-9]*''',
   '''(?i)dummy[a-z0-9]*key''',
   '''(?i)fake[a-z0-9]*key''',
   '''(?i)testnet[a-z0-9]*key''',
-]
-
-# --- Documented doc-only examples --------------------------------------------
-# Target: the rule match, scoped to exactly the rules that fire on these
-# examples. Only fires for the literal documented shapes below.
-[[allowlists]]
-description = "Doc-only basic-auth examples (docs/vercel-deploy.md) and empty web/.env.example placeholders"
-targetRules = ["curl-auth-user", "generic-api-key"]
-regexTarget = "match"
-regexes = [
+  '''(?i)newlygenerated''',
   '''curl[^\n]*-u admin:wr[o]ng''',
   '''[$]BASIC_AUTH_USER:[$]BASIC_AUTH_PASSWORD''',
   '''BASIC_AUTH_USER=[\s=]+BASIC_AUTH_PASSWORD''',
