@@ -82,6 +82,10 @@ class FakeConn:
                     row["title"],
                     row["close_time"],
                 )
+        elif sql.startswith("select id from kalshi_markets"):
+            row = self.markets.get(params[0])
+            if row is not None:
+                self._result = (row["id"],)
         elif sql.startswith("select m.market_ticker"):
             cutoff = params[0]
             events_by_id = {row["id"]: row for row in self.events.values()}
@@ -112,6 +116,7 @@ class FakeConn:
         elif sql.startswith("insert into whale_trades"):
             keys = (
                 "market_ticker",
+                "kalshi_market_id",
                 "taker_outcome_side",
                 "taker_book_side",
                 "count_fp",
@@ -445,6 +450,7 @@ def test_event_without_a_start_time_gains_it_on_a_later_scan() -> None:
 
 def test_insert_whale_trade_stores_all_columns_with_side_matched_price() -> None:
     conn = FakeConn()
+    conn.markets["MKT-AAA"] = {"id": 42}  # the kalshi_markets row this trade resolves to
     trade = {
         "market_ticker": "MKT-AAA",
         "taker_outcome_side": "no",
@@ -458,6 +464,7 @@ def test_insert_whale_trade_stores_all_columns_with_side_matched_price() -> None
     assert conn.whale_trades == [
         {
             "market_ticker": "MKT-AAA",
+            "kalshi_market_id": 42,  # resolved from kalshi_markets by ticker
             "taker_outcome_side": "no",
             "taker_book_side": "yes",
             "count_fp": Decimal("500"),
@@ -466,6 +473,26 @@ def test_insert_whale_trade_stores_all_columns_with_side_matched_price() -> None
             "ts_ms": 1732492800000,
         }
     ]
+
+
+def test_insert_whale_trade_without_a_matching_market_is_skipped_with_a_warning(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """HIP-46: a whale trade whose ticker has no kalshi_markets row is not
+    inserted; the skip is logged to stderr and names the unmatched market."""
+    conn = FakeConn()
+    trade = {
+        "market_ticker": "MKT-UNKNOWN",
+        "taker_outcome_side": "yes",
+        "taker_book_side": "yes",
+        "count_fp": "500",
+        "yes_price_dollars": "2.50",
+        "is_block_trade": False,
+        "ts_ms": 1732492800000,
+    }
+    persistence.insert_whale_trade(conn, trade, side_price_dollars(trade))
+    assert conn.whale_trades == []
+    assert "MKT-UNKNOWN" in capsys.readouterr().err
 
 
 def test_insert_whale_trade_missing_field_raises_instead_of_partial_insert() -> None:

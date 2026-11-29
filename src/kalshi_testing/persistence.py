@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -291,20 +292,44 @@ def set_winning_side(conn, market_ticker: str, side: str) -> None:
 def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -> None:
     """Append one whale trade row (immutable — there is no update path).
 
+    The row is linked to its market via ``kalshi_market_id``, resolved from
+    ``kalshi_markets`` by ticker; a ticker with no matching market row is
+    skipped with a warning on stderr instead of inserting an unlinked row.
     ``price_dollars`` is the side-matched price from ``side_price_dollars``;
-    a missing trade field raises ``KeyError`` rather than inserting a
-    partial row.
+    a missing trade field raises ``KeyError`` before any write, so no
+    partial row is ever inserted.
     """
+    # Touch every trade field up front: a missing field raises KeyError
+    # before any statement runs, preserving the no-partial-row guarantee.
+    market_ticker = trade["market_ticker"]
+    taker_outcome_side = trade["taker_outcome_side"]
+    taker_book_side = trade["taker_book_side"]
+    count_fp = Decimal(str(trade["count_fp"]))
+    is_block_trade = bool(trade["is_block_trade"])
+    ts_ms = int(trade["ts_ms"])
+    market = conn.execute(
+        "select id from kalshi_markets where market_ticker = %s",
+        (market_ticker,),
+    ).fetchone()
+    if market is None:
+        print(
+            f"whale trade skipped: no kalshi_markets row for market {market_ticker}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
     conn.execute(
-        "insert into whale_trades (market_ticker, taker_outcome_side, taker_book_side, "
-        "count_fp, price_dollars, is_block_trade, ts_ms) values (%s, %s, %s, %s, %s, %s, %s)",
+        "insert into whale_trades (market_ticker, kalshi_market_id, taker_outcome_side, "
+        "taker_book_side, count_fp, price_dollars, is_block_trade, ts_ms) "
+        "values (%s, %s, %s, %s, %s, %s, %s, %s)",
         (
-            trade["market_ticker"],
-            trade["taker_outcome_side"],
-            trade["taker_book_side"],
-            Decimal(str(trade["count_fp"])),
+            market_ticker,
+            market[0],
+            taker_outcome_side,
+            taker_book_side,
+            count_fp,
             price_dollars,
-            bool(trade["is_block_trade"]),
-            int(trade["ts_ms"]),
+            is_block_trade,
+            ts_ms,
         ),
     )
