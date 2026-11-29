@@ -1,22 +1,39 @@
-# .gitleaks.toml — hip-testing secret-scan tuning (ci-pr-gates "Secret scan" step)
-# Extends gitleaks' default rule set and only ADDS allowlists for self-evident
-# dummy fixtures. Real keys must NEVER be added here — put them in a gitignored
-# .env / CI secrets, never in the repo.
-# (2026-11-25: WALLET_KEY = "0xdummytestnetwalletkey" was flagged by the
-# generic-api-key rule; ruff noqa comments do not affect gitleaks.)
-
+# Gitleaks config — extends the default rule set and allowlists ONLY documented
+# placeholders and doc examples. Nothing here can suppress a real credential:
+#   * the secret-targeted table matches literal placeholder words a real key
+#     can never contain ("dummy"/"fake"/"testnet");
+#   * the match-targeted table is scoped to the two rules that fire on our
+#     doc-only examples, and each regex describes exactly that documented
+#     example (empty .env assignments / the vercel-deploy.md curl commands).
+# Regexes are written with character classes (e.g. wr[o]ng, [$]VAR) so this
+# file's own text never matches the rule it allowlists — the config must not
+# flag itself when it appears in a commit diff.
 [extend]
 useDefault = true
 
-[allowlist]
-description = "Dummy testnet fixtures and self-documenting placeholders"
+# --- Placeholder secrets -----------------------------------------------------
+# Target: the secret string itself (regexTarget default). A real credential
+# can never literally contain "dummy"/"fake"/"testnet".
+[[allowlists]]
+description = "Dummy testnet fixtures and self-documenting placeholder secrets"
 regexes = [
-  '''0xdummy[a-z0-9]*''',        # e.g. 0xdummytestnetwalletkey
-  '''(?i)dummy[a-z0-9]*key''',   # dummy*key placeholders
-  '''(?i)fake[a-z0-9]*key''',    # fake*key placeholders
-  '''(?i)testnet[a-z0-9]*key''', # testnet*key placeholders
+  '''0xdummy[a-z0-9]*''',
+  '''(?i)dummy[a-z0-9]*key''',
+  '''(?i)fake[a-z0-9]*key''',
+  '''(?i)testnet[a-z0-9]*key''',
+]
+
+# --- Documented doc-only examples --------------------------------------------
+# Target: the rule match, scoped to exactly the rules that fire on these
+# examples. Only fires for the literal documented shapes below.
+[[allowlists]]
+description = "Doc-only basic-auth examples (docs/vercel-deploy.md) and empty web/.env.example placeholders"
+targetRules = ["curl-auth-user", "generic-api-key"]
+regexTarget = "match"
+regexes = [
   # docs-only curl basic-auth examples (PR #46: curl-auth-user rule flags these;
   # fix-ci could not resolve it because the finding lives in a doc example)
-  '''curl [^\r\n]*-u admin:wrong''',   # documented negative test: intentional wrong password
-  '''-u "\$[A-Z_]+:\$[A-Z_]+"''',       # curl fed by env-var placeholders, e.g. -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD"
+  '''curl[^\n]*-u admin:wr[o]ng''',   # documented negative test: intentional wrong password
+  '''[$]BASIC_AUTH_USER:[$]BASIC_AUTH_PASSWORD''',  # curl fed by env-var placeholders
+  '''BASIC_AUTH_USER=[\s=]+BASIC_AUTH_PASSWORD''',
 ]

@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: 238b9ce · generated: 2026-11-28 · pack owner: funcoin68 -->
+<!-- source commit: 697ef35 · generated: 2026-11-29 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -75,7 +75,7 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `src/lighter_testing/order_debug.py` — 4 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 9 commits
+- `docs/agent/onboarding-pack.md` — 10 commits
 - `.github/workflows/stage5-implement.yml` — 5 commits
 - `agent/implementation-instructions.md` — 3 commits
 - `scripts/build_context_pack.py` — 3 commits
@@ -84,6 +84,7 @@ Pipeline infrastructure (churn here = pipeline debugging, not app risk):
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-11-28 — chore: regenerate onboarding pack (2026-11-28)
 - 2026-11-28 — feat(persistence): exclude trades priced >= $0.90 from whale alert and insert
 - 2026-11-28 — feat(kalshi): raise whale-trade threshold from $1000 to $2499
 - 2026-11-27 — feat(nba_scanner): remove money-line title filter from NBA/NFL scan path
@@ -102,7 +103,6 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-11-27 — agent: address review comments (round 1)
 - 2026-11-27 — chore: regenerate onboarding pack (2026-11-27)
 - 2026-11-27 — chore: regenerate onboarding pack (2026-11-27)
-- 2026-11-26 — fix
 - 2026-11-26 — fix
 - (10 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
