@@ -34,6 +34,9 @@ jobs:
         with: { python-version: "3.12" }
 
       - name: Regenerate pack
+        env:
+          SUPABASE_STAGING_REF: ${{ vars.SUPABASE_STAGING_REF }}  # optional repo var; the supabase block reports (not set) until wired
+          SUPABASE_PROD_REF: ${{ vars.SUPABASE_PROD_REF }}
         run: python scripts/build_context_pack.py
 
       - name: Push refresh branch + PR if stale

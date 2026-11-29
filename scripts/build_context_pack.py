@@ -45,6 +45,9 @@ MODULE_DIRS = {
     # web/ (added 2026-11-27): the Next.js app was missing from the map for
     # the same reason — top-level app code is only visible if listed here.
     "web": "Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated",
+    # bug #50: supabase/ vanished from the §1 map when a refresh-branch merge
+    # overwrote main — top-level dirs are only visible if listed here.
+    "supabase": "Supabase persistence layer — config.toml, migrations/, edge functions/ (wired refs in §3)",
     "tests": "pytest suite (mirrors src/)",
     "scripts": "PIPELINE glue (stage 1-10) — not app code",
     ".github/workflows": "PIPELINE workflows — human-owned, agents never edit",
@@ -169,6 +172,30 @@ def migrations_block():
             f"- `supabase/migrations/` — {len(files)} file(s): {listed}")
 
 
+
+def supabase_block():
+    """§3 mechanical ground truth for the Supabase layer (bug #50: supabase/
+    vanished from the module map and data model when a refresh-branch merge
+    overwrote main). Re-derived from disk + workflow env every run; the prose
+    in pack-curated.md can drift, this block cannot."""
+    lines = ["\n### Supabase layer (mechanical — regenerated every run; trust "
+             "this block over any prose above)",
+             f"- `supabase/config.toml` — "
+             f"{'present' if (ROOT / 'supabase' / 'config.toml').is_file() else 'MISSING'}"]
+    staging = os.environ.get("SUPABASE_STAGING_REF") or "(repo var SUPABASE_STAGING_REF not set)"
+    prod = os.environ.get("SUPABASE_PROD_REF") or "(repo var SUPABASE_PROD_REF not set)"
+    lines.append(f"- staging project ref — stage 8b CI target: `{staging}`")
+    lines.append(f"- prod project ref — dormant until stage 9b wires it: `{prod}`")
+    fdir = ROOT / "supabase" / "functions"
+    if fdir.is_dir():
+        fns = sorted(p.name for p in fdir.iterdir() if p.is_dir())
+        lines.append(f"- edge functions: {', '.join(fns) if fns else '(none yet)'}")
+    lines.append("- access is secrets-only: SUPABASE_DB_URI / SUPABASE_DB_PW "
+                 "(libpq URI without an embedded password + separate password "
+                 "var); nothing is committed")
+    return "\n".join(lines)
+
+
 def curated_drift_warnings(sections):
     """bug #47 tripwire: loud ::warning:: when curated §3/§9 claim there is no
     schema/migrations while supabase/migrations/ HAS them (or claim a schema
@@ -214,6 +241,7 @@ def render(sections):
 ## 3. Data model
 {s('3')}
 {migrations_block()}
+{supabase_block()}
 
 ## 4. API / interface contracts
 {s('4')}
