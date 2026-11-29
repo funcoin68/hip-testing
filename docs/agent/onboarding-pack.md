@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: ece7b6c · generated: 2026-11-29 · pack owner: funcoin68 -->
+<!-- source commit: 9a88821 · generated: 2026-11-29 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -93,15 +93,16 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `SETUP.md` — 4 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 11 commits
+- `docs/agent/onboarding-pack.md` — 12 commits
 - `.github/workflows/ci-pr-gates.yml` — 7 commits
 - `.github/workflows/stage5-implement.yml` — 5 commits
-- `agent/implementation-instructions.md` — 3 commits
-- `scripts/build_context_pack.py` — 3 commits
+- `scripts/build_context_pack.py` — 4 commits
+- `docs/agent/pack-curated.md` — 3 commits
 
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-11-29 — onboarding pack: include the Vercel web app (web/)
 - 2026-11-29 — fix: gitleaks config compatible with 8.24.3 (action default), pin 8.30.1
 - 2026-11-29 — fix: gitleaks config compatible with 8.24.3 (action default), pin 8.30.1
 - 2026-11-29 — fix
@@ -121,8 +122,7 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-11-27 — fix
 - 2026-11-27 — fix
 - 2026-11-27 — fix
-- 2026-11-27 — agent: never revert out-of-scope code — update comments, not code
-- (9 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
+- (7 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
 ## 9. Open risks / known debt
 - Vercel web app (`web/`) landed 2026-11-27; stage 9b's `vercel-prod` job stays
