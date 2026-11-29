@@ -496,8 +496,7 @@ function Ticker({ games }: { games: Game[] }) {
       games
         .filter((g) => g.status === 'live')
         .flatMap((g) => g.trades.slice(-8))
-        .sort((a, b) => b.time - a.time)
-        .slice(0, 18),
+        .sort((a, b) => b.time - a.time),
     [games],
   );
   const row = (t: WhaleTrade, i: number) => {
