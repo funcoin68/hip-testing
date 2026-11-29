@@ -38,8 +38,9 @@ jobs:
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_STAGING_REF: ${{ vars.SUPABASE_STAGING_REF }}
-      VITE_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
-      VITE_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+      # 2026-11-29: no VITE_* here — web/ is Next.js; env vars (incl. the
+      # BASIC_AUTH_* the middleware reads) live in the Vercel project
+      # settings and are read at RUNTIME. Nothing is baked at build time.
     steps:
       - uses: actions/checkout@v4
         with: { ref: "agent/${{ inputs.ticket_key }}" }
@@ -49,7 +50,10 @@ jobs:
       - name: Resolve staging mode
         id: target
         run: |
-          if [ -f package.json ]; then
+          # 2026-11-29: the web bundle lives in web/ (Next.js + basic-auth
+          # middleware.ts), not the repo root — root package.json detection
+          # would never fire and every run would fall through to local mode.
+          if [ -f web/package.json ]; then
             echo "mode=vercel" >> "$GITHUB_OUTPUT"
           elif [ -n "${{ vars.STAGING_URL }}" ]; then
             echo "mode=url" >> "$GITHUB_OUTPUT"
@@ -62,7 +66,7 @@ jobs:
         if: steps.target.outputs.mode == 'vercel'
         run: |
           missing=""
-          for v in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY; do
+          for v in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
             [ -z "${!v}" ] && missing="$missing $v"
           done
           if ls supabase/functions/*/index.ts >/dev/null 2>&1; then
@@ -79,7 +83,7 @@ jobs:
       - name: Install dependencies
         if: steps.target.outputs.mode != 'local'
         run: |
-          if [ -f package.json ]; then npm ci; fi
+          if [ -f web/package.json ]; then npm --prefix web ci; fi
           if [ -f pyproject.toml ]; then
             pip install -e ".[dev]" || pip install -e . || {
               echo "::error::editable install failed — package cannot be imported"
@@ -104,9 +108,14 @@ jobs:
       - name: Build + deploy Vercel preview, capture real URL
         if: steps.target.outputs.mode == 'vercel'
         id: deploy
-        # VITE_SUPABASE_* from the job env are baked into the bundle at build
-        # time -> the preview talks to the STAGING Supabase project, never prod.
+        # Build + deploy from web/ — the CLI treats cwd as the project root
+        # (the dashboard "Root Directory = web" setting only applies to
+        # git-connected builds). VERCEL_ORG_ID/VERCEL_PROJECT_ID in the job
+        # env link the project without a .vercel/ directory. Runtime env
+        # (incl. BASIC_AUTH_*) comes from the Vercel project's Preview
+        # settings — set BASIC_AUTH_USER/PASSWORD for Preview in the dashboard.
         run: |
+          cd web
           npx vercel build --yes --token "$VERCEL_TOKEN"
           URL=$(npx vercel deploy --prebuilt --yes --token "$VERCEL_TOKEN" | tail -1)
           echo "preview: $URL"
@@ -142,7 +151,7 @@ jobs:
         # uninstalled, so tests died with ModuleNotFoundError and the evidence
         # was destroyed — exit 2 with no visible cause (2026-11-24 incident).
         run: |
-          if [ -f package.json ]; then npm ci; fi
+          if [ -f web/package.json ]; then npm --prefix web ci; fi
           if [ -f pyproject.toml ]; then
             pip install -e ".[dev]" || pip install -e . || {
               echo "::error::editable install failed — package cannot be imported; fix pyproject.toml, do not paper over it"
@@ -169,6 +178,8 @@ jobs:
         env:
           ENV_URL: ${{ needs.deploy-staging.outputs.url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # bug #31: coverage_delta.py hits the PR API
+          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}         # must match the Vercel dashboard values
+          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }} # optional: tightens the gate to also assert 200
         run: |
           if [ "$ENV_URL" = "local" ]; then
             # No staging environment: local smoke = full test suite + lint on
@@ -189,7 +200,24 @@ jobs:
             # exit 2, tests never executed).
             { ${{ vars.TEST_COMMAND || 'pytest' }} && ${{ vars.LINT_COMMAND || 'ruff check .' }} ; } 2>&1 | tee /tmp/evidence/smoke.log
           else
-            ${{ vars.SMOKE_COMMAND || 'curl -sfL --retry 5 --retry-delay 3 "$ENV_URL"' }} | tee /tmp/evidence/smoke.log
+            # 2026-11-29: web/ sits behind basic-auth middleware (fail-closed),
+            # so the old anonymous-curl default could never pass. Contract:
+            #   1. NO credentials -> HTTP 401 (middleware fails closed)
+            #   2. BASIC_AUTH_* secrets set -> authenticated request -> HTTP 200
+            # The secrets must MATCH the Vercel dashboard values (second copy
+            # exists only so CI can assert the 200 path).
+            if [ -n "${SMOKE_COMMAND:-}" ]; then
+              eval "$SMOKE_COMMAND" | tee /tmp/evidence/smoke.log   # explicit override = you own the auth
+            else
+              CODE=$(curl -s -o /dev/null -w "%{http_code}" --retry 5 --retry-delay 3 "$ENV_URL" || echo 000)
+              echo "unauthenticated -> HTTP $CODE (expect 401)" | tee /tmp/evidence/smoke.log
+              [ "$CODE" = "401" ] || { echo "::error::fail-open! expected 401 without credentials, got $CODE"; exit 1; }
+              if [ -n "${BASIC_AUTH_USER:-}" ] && [ -n "${BASIC_AUTH_PASSWORD:-}" ]; then
+                curl -sfL --retry 5 --retry-delay 3 -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "$ENV_URL" | tee -a /tmp/evidence/smoke.log
+              else
+                echo "::notice::BASIC_AUTH_USER/PASSWORD secrets unset - authenticated-200 check skipped (set them to tighten this gate)" | tee -a /tmp/evidence/smoke.log
+              fi
+            fi
           fi
           python scripts/coverage_delta.py --pr "${{ inputs.pr_number }}" > /tmp/evidence/coverage.md
 

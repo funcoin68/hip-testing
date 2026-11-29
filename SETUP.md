@@ -43,8 +43,14 @@ Labels the pipeline expects (create under Issues → Labels if missing):
 
 **Deploy stages (leave unset until you have the targets — stages 8b/9b stay
 dormant/fail loudly without them):**
-- `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` — only if you add a
-  web bundle (repo has no `package.json` today)
+- `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` — wake the web deploys
+  (the web bundle lives in `web/`, Next.js + basic-auth middleware; get the
+  org/project IDs from `vercel link` in `web/`). Full walkthrough:
+  `docs/vercel-deploy.md`. The `BASIC_AUTH_*` values themselves live in the
+  Vercel dashboard; only a matching copy belongs here so CI can assert the
+  authenticated path:
+- `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` — copies of the Vercel dashboard
+  values (optional; the smokes assert fail-closed 401 without them)
 - `SUPABASE_ACCESS_TOKEN` — Supabase personal access token (covers both projects)
 - `SUPABASE_STAGING_DB_PASSWORD` — STAGING project's database password
   (per-project; stage 9b prod keeps `SUPABASE_DB_PASSWORD` — never reuse one
@@ -62,9 +68,10 @@ dormant/fail loudly without them):**
   (or your k3 endpoint model names)
 - `CLAUDE_CODE_VERSION` — leave empty at first; pin to a validated version
   after the first green run (bug #33 lesson from the old repo)
-- `STAGING_URL` — a URL the 8b smoke check can curl; only needed when you want
-  the QA-evidence gate live (no `package.json` in this repo → Vercel build is
-  skipped and this var is the staging target)
+- `STAGING_URL` — a URL the 8b smoke check can curl; only used in `url` mode,
+  i.e. against an EXTERNAL target (the repo's own `web/` bundle takes
+  precedence: `web/package.json` present → `vercel` mode builds a preview per
+  ticket branch)
 - `AUTO_MERGE_ENABLED` — leave unset (off) until metrics justify tier-3
   auto-merge
 - `SUPABASE_STAGING_REF` — staging project ref (e.g. `jdrprwmqapdqolespihm`) —
@@ -73,6 +80,8 @@ dormant/fail loudly without them):**
 - `SUPABASE_PROD_REF` — prod project ref — wakes stage 9b's Supabase job and
   the keepalive ping; leave unset until prod exists
 - `SUPABASE_CLI_VERSION` — optional CLI pin (e.g. `2.20.5`); unset = latest
+- `VERCEL_CLI_VERSION` — optional CLI pin for stage 9b (e.g. `41.x`); unset =
+  latest — pin after the first green deploy (bug #33 lesson applies)
 - `TEST_COMMAND` / `LINT_COMMAND` / `COVERAGE_COMMAND` — leave unset; repo
   defaults are `pytest`, `ruff check . && ruff format --check .`, and
   `pytest --cov=src --cov-report=json`
@@ -127,10 +136,13 @@ header comments document each fix if you need to debug.
 - `npm ci` install steps → Python installs (`pip install -e ".[dev]"`),
   node kept only for the claude-code CLI.
 - Test/lint/coverage fallbacks → `pytest` / `ruff` / `pytest --cov=src --cov-report=json`.
-- stage 8b: three runtime modes — `vercel` (package.json present), `url`
-  (vars.STAGING_URL set), `local` (neither: deploys nothing; smoke = full
-  local test suite + lint, AC checks via AC_CHECK_<n> repo vars with
-  {ENV_URL}=local). Supabase edge-function deploy only in vercel mode.
+- stage 8b: three runtime modes — `vercel` (`web/package.json` present →
+  Vercel preview of the ticket branch), `url` (vars.STAGING_URL set),
+  `local` (neither: deploys nothing; smoke = full local test suite + lint, AC
+  checks via AC_CHECK_<n> repo vars with {ENV_URL}=local). Supabase
+  edge-function deploy only in vercel mode. In vercel/url mode the smoke
+  asserts the basic-auth contract: 401 unauthenticated, 200 with
+  BASIC_AUTH_* secrets (fail-loud if the app ever fails open).
 - stage 9b: deploy jobs are dormant (`if: vars set`) instead of red on every
   push, since this repo has no Supabase/Vercel targets yet.
 - `repo-registry.yaml`, `CLAUDE.md`, `docs/agent/pack-curated.md`: rewritten

@@ -13,6 +13,8 @@
 # behavior requires pull-requests:write (reproduced: community discussion
 # #207488). Keep both issues:write and pull-requests:write.
 # v4.6: checkout fetch-depth 0 in the gates job (bug #22).
+# 2026-11-29: web-gates job — Next.js build for PRs touching web/ (basic-auth
+# app in web/); metadata now needs [gates, web-gates].
 # hip-testing v3 (2026-11-28): gitleaks-action bumped to v3 (node24) and the
 # config is passed via GITLEAKS_CONFIG env — the action declares NO inputs, so the
 # earlier `with: config-path:` was silently ignored and the scan ran with default
@@ -104,8 +106,43 @@ jobs:
           GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
         run: python scripts/check_scope.py --pr ${{ github.event.pull_request.number }}
 
+  web-gates:
+    # 2026-11-29: the web/ bundle (Next.js + basic-auth middleware) gets its own
+    # gate. `next build` type-checks the app; a PR that breaks the web build must
+    # not reach the swarm or merge. Vacuous pass when the PR does not touch web/.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: "${{ github.event.pull_request.head.sha }}"
+          fetch-depth: 0   # the change-detection step diffs base..head locally
+      - uses: actions/setup-node@v4
+        with: { node-version: "26.13.0" }
+
+      - name: Detect web/ changes
+        id: changed
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if git diff --name-only "$BASE" "$HEAD" | grep -q '^web/'; then
+            echo "web=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "web=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build web bundle (Next.js — includes type check)
+        if: steps.changed.outputs.web == 'true'
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
+      - name: No web changes — gate vacuous
+        if: steps.changed.outputs.web != 'true'
+        run: echo "web/ untouched by this PR — nothing to build"
+
   metadata:
-    needs: gates
+    needs: [gates, web-gates]
     if: success()
     runs-on: ubuntu-latest
     steps:

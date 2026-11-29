@@ -98,20 +98,22 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: Install web dependencies (only when a web bundle exists)
+        # 2026-11-29: the web bundle is web/ (Next.js + basic-auth middleware),
+        # not the repo root.
         run: |
-          if [ -f package.json ]; then npm ci; else echo "no package.json — skipping npm ci"; fi
+          if [ -f web/package.json ]; then npm --prefix web ci; else echo "no web/package.json — skipping npm ci"; fi
 
       - name: Preconditions
-        env:
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL_PROD }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY_PROD }}
+        # 2026-11-29: web/ is Next.js — it reads env at RUNTIME from the Vercel
+        # project (no VITE_* baking; that was the old Vite-plan shape). The
+        # BASIC_AUTH_USER/PASSWORD the middleware needs must be set for
+        # Production in the Vercel dashboard (docs/vercel-deploy.md §3); the
+        # fail-closed smoke below proves the gate holds either way.
         run: |
           missing=()
           [ -z "${VERCEL_TOKEN:-}" ] && missing+=("VERCEL_TOKEN (secret)")
           [ -z "${VERCEL_ORG_ID:-}" ] && missing+=("VERCEL_ORG_ID (secret)")
           [ -z "${VERCEL_PROJECT_ID:-}" ] && missing+=("VERCEL_PROJECT_ID (secret)")
-          [ -z "${VITE_SUPABASE_URL:-}" ] && missing+=("VITE_SUPABASE_URL_PROD (repo variable — PROD project URL)")
-          [ -z "${VITE_SUPABASE_ANON_KEY:-}" ] && missing+=("VITE_SUPABASE_ANON_KEY_PROD (repo variable — PROD publishable key)")
           if [ ${#missing[@]} -gt 0 ]; then
             printf '::error::Missing configuration: %s\n' "${missing[@]}"
             exit 1
@@ -121,18 +123,22 @@ jobs:
         run: npm install -g vercel@${{ vars.VERCEL_CLI_VERSION || 'latest' }}
 
       - name: Pull project settings
-        run: vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+        # cwd = web/: the CLI treats it as the project root and writes
+        # .vercel/project.json + .env.local there (dashboard "Root Directory"
+        # only governs git-connected builds, not CLI prebuilt deploys).
+        run: |
+          cd web
+          vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
 
-      - name: Build (PROD Supabase baked in)
-        env:
-          # Vite inlines VITE_* at build time — these MUST be the prod values
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL_PROD }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY_PROD }}
-        run: vercel build --prod --token="$VERCEL_TOKEN"
+      - name: Build (Next.js — type-checks; runtime env stays on Vercel)
+        run: |
+          cd web
+          vercel build --prod --token="$VERCEL_TOKEN"
 
       - name: Deploy to production
         id: deploy
         run: |
+          cd web
           url=$(vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN" | tail -n1 | tr -d '[:space:]')
           case "$url" in
             http*) echo "url=$url" >> "$GITHUB_OUTPUT"; echo "Production URL: $url" ;;
@@ -150,17 +156,32 @@ jobs:
         env:
           ENV_URL: ${{ needs.vercel-prod.outputs.url }}
           SMOKE_COMMAND: ${{ vars.SMOKE_COMMAND }}
+          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}         # must match the Vercel dashboard values
+          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }} # optional: without them only the 401 path is asserted
         run: |
           if [ -n "${SMOKE_COMMAND:-}" ]; then
-            eval "$SMOKE_COMMAND"
-          else
-            # default: prod alias can take a few seconds to propagate — retry, then fetch root
-            for i in 1 2 3 4 5; do
-              curl -fsSL "$ENV_URL" -o /tmp/prod-root.html && break
-              echo "attempt $i failed, retrying in 5s..."; sleep 5
-            done
+            eval "$SMOKE_COMMAND"   # explicit override = you own the auth
+            exit 0
+          fi
+          # 2026-11-29: web/ is behind basic-auth middleware (fail-closed), so
+          # the old anonymous curl could never pass. Contract:
+          #   1. NO credentials -> HTTP 401 (prod alias can take a few seconds
+          #      to propagate — retry until we get ANY HTTP status)
+          #   2. BASIC_AUTH_* secrets set -> authenticated request -> HTTP 200
+          CODE=""
+          for i in 1 2 3 4 5; do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" "$ENV_URL" || echo 000)
+            case "$CODE" in 2??|3??|4??) break ;; esac
+            echo "attempt $i: no HTTP response yet ($CODE), retrying in 5s..."; sleep 5
+          done
+          echo "unauthenticated -> HTTP $CODE (expect 401)"
+          [ "$CODE" = "401" ] || { echo "::error::fail-open! expected 401 without credentials, got '$CODE'"; exit 1; }
+          if [ -n "${BASIC_AUTH_USER:-}" ] && [ -n "${BASIC_AUTH_PASSWORD:-}" ]; then
+            curl -fsSL --retry 5 --retry-delay 5 -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "$ENV_URL" -o /tmp/prod-root.html
             test -s /tmp/prod-root.html
             head -c 500 /tmp/prod-root.html
+          else
+            echo "::notice::BASIC_AUTH_USER/PASSWORD secrets unset - authenticated-200 check skipped (set them to tighten this gate)"
           fi
 
       - name: Ping Slack
