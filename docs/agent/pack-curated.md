@@ -16,19 +16,32 @@ testnet funds (fake money). There is no mainnet code path and never should be.
 Testnet wallet (MetaMask, fake money only):
 `0x2C9651cBaf1CD6bA028ADe56C1D4007B4E51dBDA`.
 
+A read-only web frontend, `web/` (Next.js 15 + TypeScript, the "Whale
+Tracker"), is deployed to Vercel behind HTTP Basic auth and reports activity
+surfaced by the Python services. Its env values (BASIC_AUTH_USER /
+BASIC_AUTH_PASSWORD) live in the Vercel dashboard only — never in the repo.
+
 ## 2. Request lifecycle
 Fresh repo (ported 2026-11-24 from the chenyujielong pipeline). Python 3.12,
 src layout (`src/lighter_testing/`), pytest + ruff, GitHub Actions on a public
 repo. Agent stages (3 proposal → 5 implement → 6 swarm review → 7 fix → 8b QA
 evidence → 9 merge) run against Jira tickets via the same workflows as the
 idiom-game practice repo; stages 8b/9b deploy jobs are DORMANT until a staging
-/prod target exists (set vars.STAGING_URL to wake 8b).
+/prod target exists (set vars.STAGING_URL to wake 8b). stage 9b also has a
+`vercel-prod` job for the web app (deploy on merge); it stays DORMANT until
+VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID are set. Manual/dashboard
+deploy steps for the web app: docs/vercel-deploy.md.
 
 ## 3. Data model
 (nothing yet — first tickets will define it)
 
 ## 4. API / interface contracts
-(nothing yet — Lighter testnet API client will land with the first ticket)
+- `web/` serves HTTP (Next.js, App Router) behind HTTP Basic auth via
+  `web/middleware.ts` — auth fails CLOSED (HTTP 401 on every request) when
+  BASIC_AUTH_USER / BASIC_AUTH_PASSWORD are unset. Env contract:
+  `web/.env.example` lists variable names only; real values are set in the
+  Vercel dashboard. Deploy + verify steps: docs/vercel-deploy.md.
+- (Lighter testnet API client contract lands with its first ticket.)
 
 ## 5. Conventions
 - Python 3.12, src layout. Package importable as `lighter_testing` (`pip install -e ".[dev]"`).
@@ -40,13 +53,22 @@ idiom-game practice repo; stages 8b/9b deploy jobs are DORMANT until a staging
   gitignored local .env.
 - `scripts/` and `.github/workflows/` are pipeline infrastructure, human-owned;
   agents never edit them (stage 5/7 containment guards auto-revert).
+- `web/` is a Next.js 15 + TypeScript app: verify changes with
+  `cd web && npm ci && npm run lint && npm run build`. It deploys to Vercel
+  with the project root set to `web/`; Basic-auth credentials and any other
+  web env values live in the Vercel dashboard only — never in the repo.
 
 ## 6. Gotchas (highest-value section — fill from real incidents/reviews)
 (none yet — port the chenyujielong CORRECTIONS.md ritual: one line per incident,
 `YYYY-MM-DD — module — rule — source (PR#)`)
 
 ## 9. Open risks / known debt
-- Deploy targets (stage 8b staging, stage 9b prod) not configured — smoke checks
-  against a real URL will fail loudly until vars.STAGING_URL / Vercel+Supabase
-  config is set.
-- No application code yet — the first stage-5 run will set the module layout.
+- Vercel web app (`web/`) landed 2026-11-27; stage 9b's `vercel-prod` job stays
+  DORMANT until VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID are set.
+  Dashboard-only deploy steps: docs/vercel-deploy.md.
+- stage 8b staging smoke checks still fail loudly until vars.STAGING_URL
+  exists (unchanged).
+- App code now spans Python (`src/kalshi_testing/`, `src/lighter_testing/`)
+  and TypeScript (`web/`). CI gates cover Python (pytest + ruff); web
+  verification today is local `npm run lint && npm run build` only — there is
+  no web job in ci-pr-gates yet.

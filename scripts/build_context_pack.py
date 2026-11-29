@@ -42,6 +42,9 @@ MODULE_DIRS = {
     # not listed here. This list used to hardcode a single src package, so
     # src/kalshi_testing/ was invisible to the §1 module map for days
     # (found 2026-11-26). Non-src dirs stay here on purpose.
+    # web/ (added 2026-11-27): the Next.js app was missing from the map for
+    # the same reason — top-level app code is only visible if listed here.
+    "web": "Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated",
     "tests": "pytest suite (mirrors src/)",
     "scripts": "PIPELINE glue (stage 1-10) — not app code",
     ".github/workflows": "PIPELINE workflows — human-owned, agents never edit",
@@ -87,7 +90,10 @@ def module_map():
         p = ROOT / d
         if not p.exists():
             continue
-        files = [f for f in p.rglob("*") if f.is_file() and "__pycache__" not in str(f)]
+        # IGNORE (package-lock.json, __pycache__) applies here too — the
+        # web/ lockfile is noise in a module map, same as at repo root.
+        files = [f for f in p.rglob("*")
+                 if f.is_file() and "__pycache__" not in str(f) and f.name not in IGNORE]
         names = sorted(f.name for f in files)
         shown = ", ".join(names[:8]) + (f" … (+{len(names) - 8})" if len(names) > 8 else "")
         lines.append(f"- `{d}/` ({len(files)} files) — {desc}. {shown}")

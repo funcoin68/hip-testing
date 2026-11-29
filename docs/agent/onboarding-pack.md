@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: 697ef35 · generated: 2026-11-29 · pack owner: funcoin68 -->
+<!-- source commit: ece7b6c · generated: 2026-11-29 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -14,9 +14,15 @@ testnet funds (fake money). There is no mainnet code path and never should be.
 Testnet wallet (MetaMask, fake money only):
 `0x2C9651cBaf1CD6bA028ADe56C1D4007B4E51dBDA`.
 
+A read-only web frontend, `web/` (Next.js 15 + TypeScript, the "Whale
+Tracker"), is deployed to Vercel behind HTTP Basic auth and reports activity
+surfaced by the Python services. Its env values (BASIC_AUTH_USER /
+BASIC_AUTH_PASSWORD) live in the Vercel dashboard only — never in the repo.
+
 ## 1. Module map
 - `src/kalshi_testing/` (5 files) — Application code — kalshi_testing (Python). __init__.py, auth.py, nba_scanner.py, persistence.py, server.py
 - `src/lighter_testing/` (6 files) — Application code — lighter_testing (Python). __init__.py, api_keys.py, client.py, markets.py, order_debug.py, orders.py
+- `web/` (9 files) — Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated. .env.example, .gitignore, layout.tsx, middleware.ts, next-env.d.ts, next.config.ts, package.json, page.tsx … (+1)
 - `tests/` (11 files) — pytest suite (mirrors src/). test_api_keys.py, test_client.py, test_dotenv_loading.py, test_kalshi_auth.py, test_kalshi_server.py, test_markets.py, test_nba_scanner.py, test_order_debug.py … (+3)
 - `scripts/` (33 files) — PIPELINE glue (stage 1-10) — not app code. _pipeline_lib.py, assemble_context.py, build_context_pack.py, build_outcome_record.py, build_review_packet.py, check_coverage_floor.py, check_diff_size.py, check_merge_eligibility.py … (+25)
 - `.github/workflows/` (16 files) — PIPELINE workflows — human-owned, agents never edit. ci-pr-gates.yml, conflict-resolver.yml, fix-ci.yml, onboarding-pack.yml, review-agent.yml, stage10-learn.yml, stage3-proposal.yml, stage3-respond.yml … (+8)
@@ -30,7 +36,10 @@ src layout (`src/lighter_testing/`), pytest + ruff, GitHub Actions on a public
 repo. Agent stages (3 proposal → 5 implement → 6 swarm review → 7 fix → 8b QA
 evidence → 9 merge) run against Jira tickets via the same workflows as the
 idiom-game practice repo; stages 8b/9b deploy jobs are DORMANT until a staging
-/prod target exists (set vars.STAGING_URL to wake 8b).
+/prod target exists (set vars.STAGING_URL to wake 8b). stage 9b also has a
+`vercel-prod` job for the web app (deploy on merge); it stays DORMANT until
+VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID are set. Manual/dashboard
+deploy steps for the web app: docs/vercel-deploy.md.
 
 ## 3. Data model
 (nothing yet — first tickets will define it)
@@ -39,7 +48,12 @@ idiom-game practice repo; stages 8b/9b deploy jobs are DORMANT until a staging
 - `supabase/migrations/` — 5 file(s): `20261126000000_kalshi_events.sql`, `20261126000100_kalshi_markets.sql`, `20261127000000_whale_trades.sql`, `20261127000001_kalshi_events_url.sql`, `20261128000000_kalshi_markets_winning_side.sql`
 
 ## 4. API / interface contracts
-(nothing yet — Lighter testnet API client will land with the first ticket)
+- `web/` serves HTTP (Next.js, App Router) behind HTTP Basic auth via
+  `web/middleware.ts` — auth fails CLOSED (HTTP 401 on every request) when
+  BASIC_AUTH_USER / BASIC_AUTH_PASSWORD are unset. Env contract:
+  `web/.env.example` lists variable names only; real values are set in the
+  Vercel dashboard. Deploy + verify steps: docs/vercel-deploy.md.
+- (Lighter testnet API client contract lands with its first ticket.)
 
 ## 5. Conventions
 - Python 3.12, src layout. Package importable as `lighter_testing` (`pip install -e ".[dev]"`).
@@ -51,6 +65,10 @@ idiom-game practice repo; stages 8b/9b deploy jobs are DORMANT until a staging
   gitignored local .env.
 - `scripts/` and `.github/workflows/` are pipeline infrastructure, human-owned;
   agents never edit them (stage 5/7 containment guards auto-revert).
+- `web/` is a Next.js 15 + TypeScript app: verify changes with
+  `cd web && npm ci && npm run lint && npm run build`. It deploys to Vercel
+  with the project root set to `web/`; Basic-auth credentials and any other
+  web env values live in the Vercel dashboard only — never in the repo.
 
 ## 6. Gotchas (highest-value section)
 (none yet — port the chenyujielong CORRECTIONS.md ritual: one line per incident,
@@ -67,23 +85,29 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `tests/test_persistence.py` — 7 commits
 - `src/lighter_testing/client.py` — 7 commits
 - `tests/test_client.py` — 7 commits
+- `.gitleaks.toml` — 6 commits
 - `pyproject.toml` — 6 commits
 - `src/lighter_testing/__init__.py` — 6 commits
 - `src/lighter_testing/api_keys.py` — 6 commits
 - `requirements.txt` — 5 commits
 - `SETUP.md` — 4 commits
-- `src/lighter_testing/order_debug.py` — 4 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 10 commits
+- `docs/agent/onboarding-pack.md` — 11 commits
+- `.github/workflows/ci-pr-gates.yml` — 7 commits
 - `.github/workflows/stage5-implement.yml` — 5 commits
 - `agent/implementation-instructions.md` — 3 commits
 - `scripts/build_context_pack.py` — 3 commits
-- `scripts/post_proposal.py` — 3 commits
 
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-11-29 — fix: gitleaks config compatible with 8.24.3 (action default), pin 8.30.1
+- 2026-11-29 — fix: gitleaks config compatible with 8.24.3 (action default), pin 8.30.1
+- 2026-11-29 — fix
+- 2026-11-29 — fix: deliver gitleaks config via GITLEAKS_CONFIG env; allowlist curl doc examples
+- 2026-11-29 — fix: deliver gitleaks config via GITLEAKS_CONFIG env; allowlist curl doc examples
+- 2026-11-29 — chore: regenerate onboarding pack (2026-11-29)
 - 2026-11-28 — chore: regenerate onboarding pack (2026-11-28)
 - 2026-11-28 — feat(persistence): exclude trades priced >= $0.90 from whale alert and insert
 - 2026-11-28 — feat(kalshi): raise whale-trade threshold from $1000 to $2499
@@ -98,19 +122,18 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-11-27 — fix
 - 2026-11-27 — fix
 - 2026-11-27 — agent: never revert out-of-scope code — update comments, not code
-- 2026-11-27 — agent: address review comments (round 2)
-- 2026-11-27 — agent: address review comments (round 2)
-- 2026-11-27 — agent: address review comments (round 1)
-- 2026-11-27 — chore: regenerate onboarding pack (2026-11-27)
-- 2026-11-27 — chore: regenerate onboarding pack (2026-11-27)
-- 2026-11-26 — fix
-- (10 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
+- (9 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
 ## 9. Open risks / known debt
-- Deploy targets (stage 8b staging, stage 9b prod) not configured — smoke checks
-  against a real URL will fail loudly until vars.STAGING_URL / Vercel+Supabase
-  config is set.
-- No application code yet — the first stage-5 run will set the module layout.
+- Vercel web app (`web/`) landed 2026-11-27; stage 9b's `vercel-prod` job stays
+  DORMANT until VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID are set.
+  Dashboard-only deploy steps: docs/vercel-deploy.md.
+- stage 8b staging smoke checks still fail loudly until vars.STAGING_URL
+  exists (unchanged).
+- App code now spans Python (`src/kalshi_testing/`, `src/lighter_testing/`)
+  and TypeScript (`web/`). CI gates cover Python (pytest + ruff); web
+  verification today is local `npm run lint && npm run build` only — there is
+  no web job in ci-pr-gates yet.
 
 ---
 ## Verification
