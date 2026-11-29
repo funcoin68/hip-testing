@@ -1,4 +1,4 @@
-# Vercel deploy — Whale Tracker (`web/`)
+# Vercel deploy — WhaleSonar (`web/`)
 
 The `web/` directory is a Next.js (App Router, TypeScript) app protected by
 HTTP Basic auth via `web/middleware.ts`. Credentials come from the
@@ -47,8 +47,8 @@ curl -i "$APP/"
 curl -i -u admin:wrong "$APP/"
 # expect: HTTP/2 401
 
-# Correct credentials -> 200, body contains "Whale Tracker"
-curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "$APP/" | grep "Whale Tracker"
+# Correct credentials -> 200, body contains "WhaleSonar"
+curl -s -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "$APP/" | grep "WhaleSonar"
 
 # Unset-env behavior: on a preview deployment with the env vars removed,
 # every request to / must still be denied (non-2xx).

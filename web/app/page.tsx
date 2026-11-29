@@ -1,129 +1,945 @@
-import { games } from "./whale-data";
-import type { Game, WhaleTrade } from "./whale-data";
+'use client';
 
-// Static mockup page (HIP-42): renders entirely from the hardcoded dataset
-// in ./whale-data. No 'use client', no fetch, no external requests.
+// WhaleSonar mockup (HIP-42 v2) — full interactive UI in one client page.
+// Data: deterministic mock per PRD §6.2 (seeded PRNG, schedule anchored to
+// Date.now() at mount). Auth: mocked Google sign-in (FR-8.3), isolated in
+// loadUser/saveUser below — swap point for real OAuth (FR-8.4).
 
-function formatUsd(amount: number): string {
-  return `$${amount.toLocaleString("en-US")}`;
+import { useEffect, useMemo, useState } from 'react';
+
+/* ================= types ================= */
+
+type League = 'NBA' | 'NFL';
+type GameStatus = 'scheduled' | 'live' | 'final';
+type Side = 'away' | 'home';
+
+interface WhaleTrade {
+  id: string;
+  time: number; // epoch ms
+  side: Side;
+  amount: number; // USD notional
+  price: number; // cents 1..99 of the bought contract
 }
 
-function formatTime(epochMs: number): string {
-  return new Date(epochMs).toLocaleTimeString("en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    timeZone: "UTC",
-  });
+interface Game {
+  id: string;
+  league: League;
+  away: string;
+  home: string;
+  scheduledStart: number;
+  status: GameStatus;
+  clock?: string;
+  awayScore?: number;
+  homeScore?: number;
+  kalshiUrl: string;
+  trades: WhaleTrade[];
 }
 
-function formatStart(epochMs: number): string {
-  return new Date(epochMs).toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    timeZone: "UTC",
-    timeZoneName: "short",
-  });
+interface User {
+  name: string;
+  email: string;
+  avatarUrl: string;
+  plan: string;
+  memberSince: string;
+  timezone: string;
 }
 
-function StatusBadge({ game }: { game: Game }) {
-  if (game.status === "live") {
-    return (
-      <span className="badge live">
-        <span className="dot" />
-        Live{game.clock ? ` · ${game.clock}` : ""}
-      </span>
-    );
+type View = { kind: 'home' } | { kind: 'league'; league: League } | { kind: 'settings' };
+
+/* ================= deterministic mock data (PRD §6.2) ================= */
+
+const HOUR = 3600e3;
+const DAY = 24 * HOUR;
+
+function fnv1a(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  if (game.status === "final") {
-    return <span className="badge plain">Final</span>;
-  }
-  return <span className="badge plain">Upcoming</span>;
+  return h >>> 0;
 }
 
-function TradeRow({ trade, game }: { trade: WhaleTrade; game: Game }) {
-  const team = trade.side === "away" ? game.away : game.home;
-  const preGame = trade.time < game.scheduledStart;
+function mulberry32(a: number): () => number {
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const NBA_TEAMS = ['ATL','BOS','BKN','CHA','CHI','CLE','DAL','DEN','DET','GSW','HOU','IND','LAC','LAL','MEM','MIA','MIL','MIN','NOP','NYK','OKC','ORL','PHI','PHX','POR','SAC','SAS','TOR','UTA','WAS'];
+const NFL_TEAMS = ['ARI','ATL','BAL','BUF','CAR','CHI','CIN','CLE','DAL','DEN','DET','GB','HOU','IND','JAX','KC','LV','LAC','LAR','MIA','MIN','NE','NO','NYG','NYJ','PHI','PIT','SF','SEA','TB','TEN','WAS'];
+
+function generateTrades(key: string, w0: number, sched: number, w1: number): WhaleTrade[] {
+  const rand = mulberry32(fnv1a(key));
+  const out: WhaleTrade[] = [];
+  const count = 18 + Math.floor(rand() * 38);
+  let awayPrice = 35 + rand() * 30;
+  for (let i = 0; i < count; i++) {
+    let f: number;
+    const roll = rand();
+    const tipF = (sched - w0) / (w1 - w0);
+    if (roll < 0.4) f = rand() * Math.max(0.02, tipF);
+    else if (roll < 0.7) f = Math.min(0.98, tipF + (rand() - 0.35) * 0.12);
+    else f = 0.15 + rand() * 0.83;
+    const time = w0 + f * (w1 - w0);
+    awayPrice += (rand() - 0.5) * 9;
+    awayPrice = Math.min(96, Math.max(4, awayPrice));
+    const side: Side = rand() < 0.5 ? 'away' : 'home';
+    const price = Math.round(side === 'away' ? awayPrice : 100 - awayPrice);
+    const amount = Math.round(Math.pow(10, 3.2 + rand() * 2.4) / 50) * 50;
+    out.push({ id: `${key}-t${i}`, time: Math.round(time), side, amount, price });
+  }
+  return out.sort((a, b) => a.time - b.time);
+}
+
+function pickPair(pool: string[], seedKey: string): [string, string] {
+  const rand = mulberry32(fnv1a(`${seedKey}-teams`));
+  const i = Math.floor(rand() * pool.length);
+  let j = Math.floor(rand() * pool.length);
+  if (j === i) j = (j + 1) % pool.length;
+  return [pool[i], pool[j]];
+}
+
+const roundTo = (t: number, ms: number) => Math.round(t / ms) * ms;
+
+function buildGame(
+  league: League,
+  key: string,
+  sched: number,
+  status: GameStatus,
+  clock?: string,
+  awayScore?: number,
+  homeScore?: number,
+  preH = 6,
+): Game {
+  const pool = league === 'NBA' ? NBA_TEAMS : NFL_TEAMS;
+  const [away, home] = pickPair(pool, `${league}-${key}`);
+  const now = Date.now();
+  const w1 = status === 'final' ? sched + (league === 'NBA' ? 3 : 4) * HOUR : now;
+  return {
+    id: `${league}-${key}`,
+    league,
+    away,
+    home,
+    scheduledStart: sched,
+    status,
+    clock,
+    awayScore,
+    homeScore,
+    kalshiUrl: `https://kalshi.com/markets/${league.toLowerCase()}`,
+    trades: generateTrades(`${league}-${key}`, sched - preH * HOUR, sched, w1),
+  };
+}
+
+function getGames(): Game[] {
+  const now = Date.now();
+  const g: Game[] = [];
+  g.push(buildGame('NBA', 'active-0', roundTo(now - 1.6 * HOUR, 15 * 60e3), 'live', 'Q3 6:12', 78, 74, 6));
+  g.push(buildGame('NBA', 'active-1', roundTo(now - 0.7 * HOUR, 15 * 60e3), 'live', 'Q2 2:40', 41, 45, 6));
+  g.push(buildGame('NBA', 'active-2', roundTo(now + 1.4 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 6));
+  g.push(buildGame('NBA', 'active-3', roundTo(now + 2.8 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 6));
+  g.push(buildGame('NBA', 'active-4', roundTo(now + 5.2 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 6));
+  [4, 6.5, 8.5, 11, 26, 28.5, 31, 34].forEach((h, i) =>
+    g.push(buildGame('NBA', `final-${i}`, roundTo(now - h * HOUR, HOUR / 2), 'final', undefined, undefined, undefined, 6)));
+  g.push(buildGame('NFL', 'active-0', roundTo(now - 1.9 * HOUR, 15 * 60e3), 'live', '3rd 8:04', 17, 10, 8));
+  g.push(buildGame('NFL', 'active-1', roundTo(now + 2.2 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 8));
+  g.push(buildGame('NFL', 'active-2', roundTo(now + 5.5 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 8));
+  [9, 12.5, 16, 30, 33.5, 37].forEach((h, i) =>
+    g.push(buildGame('NFL', `final-${i}`, roundTo(now - h * HOUR, HOUR / 2), 'final', undefined, undefined, undefined, 8)));
+  return g;
+}
+
+function gamesFor(league: League, games: Game[]) {
+  const gs = games.filter((g) => g.league === league);
+  return {
+    active: gs.filter((g) => g.status !== 'final').sort((a, b) => a.scheduledStart - b.scheduledStart),
+    finished: gs
+      .filter((g) => g.status === 'final' && g.scheduledStart >= Date.now() - 2 * DAY)
+      .sort((a, b) => b.scheduledStart - a.scheduledStart),
+  };
+}
+
+interface Stats {
+  aw: number; hm: number; ac: number; hc: number; pre: number; post: number; maxT: WhaleTrade | null;
+}
+function tradeStats(g: Game): Stats {
+  let aw = 0, hm = 0, ac = 0, hc = 0, pre = 0, post = 0;
+  let maxT: WhaleTrade | null = null;
+  for (const t of g.trades) {
+    if (t.side === 'away') { aw += t.amount; ac++; } else { hm += t.amount; hc++; }
+    if (!maxT || t.amount > maxT.amount) maxT = t;
+    if (t.time < g.scheduledStart) pre++; else post++;
+  }
+  return { aw, hm, ac, hc, pre, post, maxT };
+}
+
+/* ================= formatters ================= */
+
+const fmtTime = (ts: number) =>
+  new Date(ts).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+const fmtDay = (ts: number) =>
+  new Date(ts).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
+const fmtMoney = (n: number) =>
+  n >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(1)}K` : `$${n}`;
+const fmtFull = (n: number) => `$${n.toLocaleString('en-US')}`;
+const fmtPrice = (c: number) => `${c}¢`;
+
+function fmtRel(ts: number, now: number): string {
+  const diff = ts - now;
+  const abs = Math.abs(diff);
+  const h = Math.floor(abs / HOUR);
+  const m = Math.floor((abs % HOUR) / 60e3);
+  const s = Math.floor((abs % 60e3) / 1e3);
+  if (abs < 60e3) return diff >= 0 ? `in ${s}s` : `${s}s ago`;
+  if (abs < HOUR) return diff >= 0 ? `in ${m}m` : `${m}m ago`;
+  const mm = String(m).padStart(2, '0');
+  return diff >= 0 ? `in ${h}h ${mm}m` : `${h}h ${mm}m ago`;
+}
+
+/* ================= auth (mock, FR-8.3) ================= */
+
+const MOCK_USER: User = {
+  name: 'Alex Chen',
+  email: 'alex.chen@gmail.com',
+  avatarUrl:
+    'https://api.dicebear.com/9.x/initials/svg?seed=Alex%20Chen&backgroundColor=0c1220&fontFamily=Verdana&fontWeight=600',
+  plan: 'Free preview',
+  memberSince: 'November 2026',
+  timezone: typeof Intl !== 'undefined'
+    ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York'
+    : 'America/New_York',
+};
+
+function loadUser(): User | null {
+  try {
+    return JSON.parse(localStorage.getItem('whalesonar-user') || 'null');
+  } catch {
+    return null;
+  }
+}
+function saveUser(u: User | null) {
+  if (u) localStorage.setItem('whalesonar-user', JSON.stringify(u));
+  else localStorage.removeItem('whalesonar-user');
+}
+
+/* ================= icons (inline SVG) ================= */
+
+const Ic = {
+  chev: (
+    <svg className="ws-chev" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  ext: (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path d="M4.5 2.5h5v5M9.5 2.5 5 7M8 6.5v3a.5.5 0 0 1-.5.5h-6a.5.5 0 0 1-.5-.5v-6a.5.5 0 0 1 .5-.5h3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  ),
+  lock: (
+    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <rect x="2" y="5" width="8" height="6" rx="1" stroke="currentColor" />
+      <path d="M4 5V3.5a2 2 0 1 1 4 0V5" stroke="currentColor" />
+    </svg>
+  ),
+  arrow: (
+    <svg className="ws-arrow" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  gear: (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <circle cx="7" cy="7" r="2" stroke="currentColor" />
+      <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M11.2 2.8 9.8 4.2M4.2 9.8l-1.4 1.4" stroke="currentColor" strokeLinecap="round" />
+    </svg>
+  ),
+  out: (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <path d="M5 2H2v10h3M9 4l3 3-3 3M12 7H5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+};
+
+/* ================= WhaleChart (FR-4, custom SVG) ================= */
+
+const CH = { W: 1000, H: 470, ML: 72, MR: 72, MT: 34, MB: 34 };
+const CY = CH.MT + (CH.H - CH.MT - CH.MB) / 2;
+const PW = CH.W - CH.ML - CH.MR;
+const HALF = (CH.H - CH.MT - CH.MB) / 2 - 8;
+
+interface Hover {
+  trade: WhaleTrade;
+  px: number;
+  py: number;
+}
+
+function niceCeil(v: number): number {
+  const pow = Math.pow(10, Math.floor(Math.log10(v)));
+  const n = v / pow;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
+}
+
+function WhaleChart({ game }: { game: Game }) {
+  const [hover, setHover] = useState<Hover | null>(null);
+
+  const model = useMemo(() => {
+    const trades = game.trades;
+    const times = trades.map((t) => t.time).concat([game.scheduledStart]);
+    const tMin = Math.min(...times);
+    const tMax = Math.max(...times);
+    const pad = Math.max(5 * 60e3, (tMax - tMin) * 0.04);
+    const d0 = tMin - pad;
+    const d1 = tMax + pad;
+    const X = (t: number) => CH.ML + ((t - d0) / (d1 - d0)) * PW;
+    const maxAmt = Math.max(...trades.map((t) => t.amount));
+    const amtMax = niceCeil(maxAmt * 1.05);
+    const yA = (a: number) => (a / amtMax) * HALF;
+    const xSched = X(game.scheduledStart);
+    const step = (pts: [number, number][]) => {
+      if (!pts.length) return '';
+      let d = `M ${pts[0][0]} ${pts[0][1]}`;
+      for (let i = 1; i < pts.length; i++)
+        d += ` L ${pts[i][0]} ${pts[i - 1][1]} L ${pts[i][0]} ${pts[i][1]}`;
+      return d;
+    };
+    const awayPath = step(trades.map((t): [number, number] => [
+      X(t.time),
+      CY - ((t.side === 'away' ? t.price : 100 - t.price) / 100) * HALF,
+    ]));
+    const homePath = step(trades.map((t): [number, number] => [
+      X(t.time),
+      CY + ((t.side === 'home' ? t.price : 100 - t.price) / 100) * HALF,
+    ]));
+    const barW = Math.max(3, Math.min(13, (PW / trades.length) * 0.55));
+    const amtTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * amtMax);
+    const xTicks: number[] = [];
+    for (let i = 0; i <= 6; i++) xTicks.push(d0 + ((d1 - d0) * i) / 6);
+    return { X, yA, xSched, barW, awayPath, homePath, amtTicks, xTicks, d0, d1, amtMax };
+  }, [game]);
+
+  function onMove(e: React.MouseEvent<SVGSVGElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = ((e.clientX - rect.left) / rect.width) * CH.W;
+    const t0 = model.d0 + ((sx - CH.ML) / PW) * (model.d1 - model.d0);
+    let best: WhaleTrade | null = null;
+    let bd = Infinity;
+    for (const t of game.trades) {
+      const d = Math.abs(t.time - t0);
+      if (d < bd) { bd = d; best = t; }
+    }
+    if (!best) return;
+    const px = model.X(best.time);
+    const py = best.side === 'away' ? CY - model.yA(best.amount) : CY + model.yA(best.amount);
+    setHover({ trade: best, px, py });
+  }
+
+  const postLabel = game.status === 'scheduled' ? 'NO TRADES YET — TIP-OFF AHEAD' : 'AFTER SCHEDULED START';
+  const preW = Math.max(0, model.xSched - CH.ML);
+
   return (
-    <tr>
-      <td className={preGame ? "pre" : undefined}>{formatTime(trade.time)}</td>
-      <td>
-        <span className={`side ${trade.side}`}>
-          {team} ({trade.side})
-        </span>
-      </td>
-      <td className="num">{formatUsd(trade.amount)}</td>
-      <td className="num">{trade.price}¢</td>
-    </tr>
+    <div className="ws-chartwrap">
+      <svg
+        viewBox={`0 0 ${CH.W} ${CH.H}`}
+        style={{ display: 'block', width: '100%', userSelect: 'none' }}
+        role="img"
+        aria-label={`Whale trades chart for ${game.away} at ${game.home}`}
+        onMouseMove={onMove}
+        onMouseLeave={() => setHover(null)}
+      >
+        <defs>
+          <pattern id={`preHatch-${game.id}`} width="7" height="7" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+            <line x1="0" y1="0" x2="0" y2="7" stroke="#8f8f8f" strokeWidth="1" opacity="0.22" />
+          </pattern>
+        </defs>
+
+        {/* pre-game region shading + hatch (FR-4.7) */}
+        <rect x={CH.ML} y={CH.MT} width={preW} height={CH.H - CH.MT - CH.MB} fill="#0a0f1a" />
+        <rect x={CH.ML} y={CH.MT} width={preW} height={CH.H - CH.MT - CH.MB} fill={`url(#preHatch-${game.id})`} />
+
+        {/* amount gridlines + left axis labels (FR-4.2) */}
+        {model.amtTicks.map((v, i) => {
+          const off = model.yA(v);
+          return (
+            <g key={`g${i}`}>
+              <line x1={CH.ML} x2={CH.W - CH.MR} y1={CY - off} y2={CY - off} stroke={v === 0 ? 'none' : '#1c2740'} />
+              <line x1={CH.ML} x2={CH.W - CH.MR} y1={CY + off} y2={CY + off} stroke={v === 0 ? 'none' : '#1c2740'} />
+              {v !== 0 && (
+                <>
+                  <text x={CH.ML - 8} y={CY - off + 3} textAnchor="end" fontSize="10" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace">
+                    {fmtMoney(v)}
+                  </text>
+                  <text x={CH.ML - 8} y={CY + off + 3} textAnchor="end" fontSize="10" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace">
+                    {fmtMoney(v)}
+                  </text>
+                </>
+              )}
+            </g>
+          );
+        })}
+
+        {/* price axis labels (FR-4.3) */}
+        {[0, 25, 50, 75, 100].map((p) => {
+          const off = (p / 100) * HALF;
+          return (
+            <g key={`p${p}`}>
+              <text x={CH.W - CH.MR + 8} y={CY - off + 3} fontSize="10" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace">
+                {p}¢
+              </text>
+              <text x={CH.W - CH.MR + 8} y={CY + off + 3} fontSize="10" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace">
+                {p}¢
+              </text>
+            </g>
+          );
+        })}
+        <text x={CH.ML - 8} y={CY - HALF - 10} textAnchor="end" fontSize="9" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace" letterSpacing="1.5">
+          AMOUNT
+        </text>
+        <text x={CH.W - CH.MR + 8} y={CY - HALF - 10} fontSize="9" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace" letterSpacing="1.5">
+          PRICE
+        </text>
+
+        {/* center time axis (FR-4.1) */}
+        <line x1={CH.ML} x2={CH.W - CH.MR} y1={CY} y2={CY} stroke="#b3b3b3" strokeWidth="1.2" />
+        {model.xTicks.map((t, i) => (
+          <g key={`x${i}`}>
+            <line x1={model.X(t)} x2={model.X(t)} y1={CY - 4} y2={CY + 4} stroke="#b3b3b3" strokeWidth="1" />
+            <text x={model.X(t)} y={CY + 16} textAnchor="middle" fontSize="10" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace">
+              {fmtTime(t)}
+            </text>
+          </g>
+        ))}
+
+        {/* region labels */}
+        <text x={CH.ML + 10} y={CH.MT + (CH.H - CH.MT - CH.MB) - 8} fontSize="9" fill="#8f8f8f" fontFamily="'JetBrains Mono',monospace" letterSpacing="2">
+          PRE-GAME
+        </text>
+        <text x={Math.min(model.xSched + 10, CH.W - CH.MR - 200)} y={CH.MT + (CH.H - CH.MT - CH.MB) - 8} fontSize="9" fill="#00e699" fontFamily="'JetBrains Mono',monospace" letterSpacing="2">
+          {postLabel}
+        </text>
+
+        {/* scheduled-start marker (FR-4.6) */}
+        <line x1={model.xSched} x2={model.xSched} y1={CH.MT} y2={CH.MT + (CH.H - CH.MT - CH.MB)} stroke="#fbbf24" strokeWidth="1.4" strokeDasharray="5 4" />
+        <g transform={`translate(${model.xSched},${CH.MT - 4})`}>
+          <rect x="-58" y="-14" width="116" height="16" rx="3" fill="#fbbf24" />
+          <text y="-2" textAnchor="middle" fontSize="9.5" fontWeight="700" fill="#0a1220" fontFamily="'JetBrains Mono',monospace">
+            {game.league === 'NBA' ? 'TIP-OFF' : 'KICKOFF'} {fmtTime(game.scheduledStart)}
+          </text>
+        </g>
+
+        {/* price step lines (FR-4.5) */}
+        <path d={model.awayPath} fill="none" stroke="#22d3ee" strokeWidth="1.4" opacity="0.75" strokeLinejoin="round" />
+        <path d={model.homePath} fill="none" stroke="#fbbf24" strokeWidth="1.4" opacity="0.75" strokeLinejoin="round" />
+
+        {/* diverging trade bars (FR-4.4): away up, home down */}
+        {game.trades.map((t) => {
+          const h = Math.max(1.5, model.yA(t.amount));
+          const x = model.X(t.time) - model.barW / 2;
+          const y = t.side === 'away' ? CY - h : CY;
+          const fill = t.side === 'away' ? '#22d3ee' : '#fbbf24';
+          const op = t.time < game.scheduledStart ? 0.55 : 0.9;
+          const sideTeam = t.side === 'away' ? game.away : game.home;
+          return (
+            <rect key={t.id} x={x} y={y} width={model.barW} height={h} fill={fill} opacity={op} rx="1">
+              <title>{`${sideTeam} · ${fmtFull(t.amount)} @ ${fmtPrice(t.price)} · ${fmtTime(t.time)}`}</title>
+            </rect>
+          );
+        })}
+
+        {/* hover crosshair (FR-4.8) */}
+        {hover && (
+          <g>
+            <line x1={hover.px} x2={hover.px} y1={CH.MT} y2={CH.MT + (CH.H - CH.MT - CH.MB)} stroke="#e8edf5" strokeWidth="0.8" strokeDasharray="3 3" opacity="0.6" />
+            <circle cx={hover.px} cy={hover.py} r="3.5" fill={hover.trade.side === 'away' ? '#22d3ee' : '#fbbf24'} stroke="#050810" strokeWidth="1.2" />
+          </g>
+        )}
+      </svg>
+
+      {hover && (
+        <div
+          className="ws-tooltip"
+          style={{
+            display: 'block',
+            left: `${(hover.px / CH.W) * 100}%`,
+            top: `${(hover.py / CH.H) * 100}%`,
+            transform: hover.px > 620
+              ? `translate(-108%, ${hover.trade.side === 'away' ? '8%' : '-108%'})`
+              : `translate(8%, ${hover.trade.side === 'away' ? '8%' : '-108%'})`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: hover.trade.side === 'away' ? '#22d3ee' : '#fbbf24', display: 'inline-block' }} />
+            {hover.trade.side === 'away' ? `${game.away} (AWAY)` : `${game.home} (HOME)`}
+          </div>
+          <div style={{ color: 'var(--muted)', fontVariantNumeric: 'tabular-nums' }}>{fmtFull(hover.trade.amount)}</div>
+          <div>
+            bought @ <b>{fmtPrice(hover.trade.price)}</b>{' '}
+            <span style={{ color: 'var(--muted)' }}>· {fmtTime(hover.trade.time)}</span>
+          </div>
+          <div style={{ color: hover.trade.time < game.scheduledStart ? 'var(--muted)' : 'var(--live)' }}>
+            {hover.trade.time < game.scheduledStart ? 'pre-game' : 'after scheduled start'}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
-function GameSection({ game }: { game: Game }) {
+/* ================= Ticker (FR-1.4) ================= */
+
+function Ticker({ games }: { games: Game[] }) {
+  const now = Date.now();
+  const feed = useMemo(
+    () =>
+      games
+        .filter((g) => g.status === 'live')
+        .flatMap((g) => g.trades.slice(-8))
+        .sort((a, b) => b.time - a.time)
+        .slice(0, 18),
+    [games],
+  );
+  const row = (t: WhaleTrade, i: number) => {
+    const g = games.find((x) => x.trades.includes(t))!;
+    const team = t.side === 'away' ? g.away : g.home;
+    return (
+      <div className="ws-tickitem" key={i}>
+        <span className="ws-dot" style={{ background: t.side === 'away' ? 'var(--away)' : 'var(--home)' }} />
+        <span>{g.away} @ {g.home}</span>
+        <b className={t.side === 'away' ? 'ws-c-away' : 'ws-c-home'}>{team}</b>
+        <span>{fmtFull(t.amount)} @ {fmtPrice(t.price)}</span>
+        <span className="ws-timeago">{fmtRel(t.time, now)}</span>
+      </div>
+    );
+  };
   return (
-    <section className="game" aria-label={`${game.away} at ${game.home}`}>
-      <div className="game-head">
-        <span className="matchup">
-          {game.away} <span className="sep">@</span> {game.home}{" "}
-          {game.awayScore !== undefined && game.homeScore !== undefined && (
-            <span className="score">
-              {game.awayScore}–{game.homeScore}
+    <div className="ws-ticker" aria-label="Live whale trade feed">
+      <div className="ws-ticker-track">
+        {feed.map(row)}
+        {feed.map((t, i) => row(t, i + 1000))}
+      </div>
+    </div>
+  );
+}
+
+/* ================= GameRow (FR-3.2, FR-3.4) ================= */
+
+function GameRow({ game }: { game: Game }) {
+  const [open, setOpen] = useState(false);
+  const s = tradeStats(game);
+  const tot = s.aw + s.hm || 1;
+  return (
+    <div className={`ws-gamerow${open ? ' open' : ''}`}>
+      <button
+        className="ws-gbtn"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        aria-label={`${game.away} at ${game.home}, ${fmtFull(tot)} whale volume`}
+      >
+        <span className="ws-gstate">
+          <span className={`ws-badge ws-badge-${game.status}`}>
+            {game.status === 'live' && <span className="ws-pulse-dot" />}
+            {game.status === 'live' ? 'LIVE' : game.status === 'scheduled' ? 'UPCOMING' : 'FINAL'}
+          </span>
+          <span className="ws-kick">
+            {fmtDay(game.scheduledStart)}
+            <span className="ws-kick-sub">{fmtTime(game.scheduledStart)}</span>
+          </span>
+          {game.status === 'live' && (
+            <span className="ws-clock">
+              {game.clock} · {game.awayScore}–{game.homeScore}
+            </span>
+          )}
+          {game.status === 'final' && (
+            <span className="ws-clock" style={{ color: 'var(--muted)' }}>
+              {game.awayScore}–{game.homeScore} F
             </span>
           )}
         </span>
-        <StatusBadge game={game} />
-        <span className="badge plain">{game.league}</span>
-        <span className="start">Scheduled {formatStart(game.scheduledStart)}</span>
+        <span className="ws-gmid">
+          <span className="ws-mrow">
+            <b>{game.away}</b>
+          </span>
+          <span className="ws-mrow">
+            <b>{game.home}</b>
+          </span>
+        </span>
+        <span className="ws-gvol">
+          <span className="ws-volsplit">
+            <span className="ws-volaway" style={{ width: `${(s.aw / tot) * 100}%` }} />
+            <span className="ws-volhome" style={{ width: `${(s.hm / tot) * 100}%` }} />
+          </span>
+          <span className="ws-volnum">{fmtFull(tot)}</span>
+        </span>
+        <span className="ws-gend">
+          <a
+            className="ws-kbtn"
+            href={game.kalshiUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+          >
+            Kalshi {Ic.ext}
+          </a>
+          {Ic.chev}
+        </span>
+      </button>
+
+      <div className={`ws-expand${open ? ' open' : ''}`}>
+        <div className="ws-expandinner">
+          {open && (
+            <div className="ws-chartbox">
+              <div className="ws-charthead">
+                <span>
+                  WHALE TAPE — <b className="ws-c-away">{game.away}</b> vs{' '}
+                  <b className="ws-c-home">{game.home}</b>
+                </span>
+                <span className="ws-legend">
+                  <span className="lg lg-away" /> {game.away} (away)
+                  <span className="lg lg-home" /> {game.home} (home)
+                </span>
+              </div>
+              <WhaleChart game={game} />
+              <div className="ws-sumstrip">
+                <span>
+                  trades pre-tip <b className="ws-c-away">{s.pre}</b>
+                </span>
+                <span>
+                  {game.league === 'NBA' ? 'post-tip' : 'post-kickoff'}{' '}
+                  <b className="ws-c-home">{s.post}</b>
+                </span>
+                {s.maxT && (
+                  <span>
+                    largest single trade{' '}
+                    <b style={{ color: 'var(--live)' }}>{fmtFull(s.maxT.amount)}</b>{' '}
+                    <span className="ws-timeago">
+                      ({s.maxT.side === 'away' ? game.away : game.home}, {fmtPrice(s.maxT.price)})
+                    </span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
-      <table className="tape">
-        <thead>
-          <tr>
-            <th>Time (UTC)</th>
-            <th>Side</th>
-            <th className="num">Amount</th>
-            <th className="num">Price</th>
-          </tr>
-        </thead>
-        <tbody>
-          {game.trades.map((trade) => (
-            <TradeRow key={trade.id} trade={trade} game={game} />
-          ))}
-        </tbody>
-      </table>
-    </section>
+    </div>
   );
 }
 
-export default function Home() {
+/* ================= Home (FR-1) ================= */
+
+function HomeView({ games, goLeague }: { games: Game[]; goLeague: (v: View) => void }) {
+  const nbaLive = games.filter((g) => g.league === 'NBA' && g.status === 'live').length;
+  const nflLive = games.filter((g) => g.league === 'NFL' && g.status === 'live').length;
   return (
-    <div className="app">
-      <header>
-        <div className="brand">
-          WHALE<span>SONAR</span>
-        </div>
-        <span className="sample-badge">Sample data</span>
-      </header>
-      <main className="wrap">
-        <section className="hero">
-          <span className="label">Whale trade radar · Kalshi sports markets</span>
-          <h1>
-            See <span className="c">when</span> whale trades happen and{" "}
-            <span className="a">how much</span> they move — game by game.
-          </h1>
-          <p>
-            Large fills on Kalshi event markets, organized into a per-game whale
-            tape: away-team money above the line, home-team money below it,
-            pre-game separated from post-start. This page renders a static
-            placeholder dataset.
-          </p>
+    <main className="ws-main">
+      <div className="ws-hero">
+        <p className="ws-eyebrow">PREDICTION-MARKET WHALE RADAR</p>
+        <h1>
+          See the whales move <span className="ws-acc">first.</span>
+        </h1>
+        <p className="ws-hero-sub">
+          WhaleSonar tracks large Kalshi trades on sports events — every trade stamped, sized and
+          priced on one tape. Expand any game to see when money moved and how much.
+        </p>
+      </div>
+      <div className="ws-cards">
+        <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NBA' })}>
+          <span className="ws-card-top">
+            <span className="ws-card-title">NBA</span>
+            <span className={`ws-count${nbaLive ? ' live' : ''}`}>
+              {nbaLive ? `${nbaLive} LIVE` : '0 LIVE'}
+            </span>
+          </span>
+          <span className="ws-card-sub">Moneyline · Spreads · Totals</span>
+          {Ic.arrow}
+        </button>
+        <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NFL' })}>
+          <span className="ws-card-top">
+            <span className="ws-card-title">NFL</span>
+            <span className={`ws-count${nflLive ? ' live' : ''}`}>
+              {nflLive ? `${nflLive} LIVE` : '0 LIVE'}
+            </span>
+          </span>
+          <span className="ws-card-sub">Moneyline · Spreads · Totals</span>
+          {Ic.arrow}
+        </button>
+      </div>
+    </main>
+  );
+}
+
+/* ================= League (FR-2, FR-3) ================= */
+
+function LeagueView({ league, games }: { league: League; games: Game[] }) {
+  const [tab, setTab] = useState<'active' | 'finished'>('active');
+  const board = gamesFor(league, games);
+  const list = tab === 'active' ? board.active : board.finished;
+
+  let lastDay = '';
+  const dayGroups: { day: string; rows: Game[] }[] = [];
+  for (const g of list) {
+    const d = fmtDay(g.scheduledStart);
+    if (d === lastDay && dayGroups.length) dayGroups[dayGroups.length - 1].rows.push(g);
+    else dayGroups.push({ day: d, rows: [g] });
+    lastDay = d;
+  }
+
+  return (
+    <main className="ws-main">
+      <div className="ws-leaguehead">
+        <h2 className="ws-leaguetitle">{league}</h2>
+        <span className="ws-timeago">Moneyline · Spreads · Totals</span>
+      </div>
+      <div className="ws-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'active'} className={tab === 'active' ? 'active' : ''} onClick={() => setTab('active')}>
+          Active
+        </button>
+        <button role="tab" aria-selected={tab === 'finished'} className={tab === 'finished' ? 'active' : ''} onClick={() => setTab('finished')}>
+          Finished
+        </button>
+        {tab === 'finished' && <span className="ws-range-note">last 2 days only</span>}
+      </div>
+
+      {list.length === 0 && (
+        <div className="ws-empty">No games in this window. Check back closer to tip-off.</div>
+      )}
+      {dayGroups.map((grp) => (
+        <section key={grp.day} className="ws-daygroup">
+          <h3 className="ws-dayhead">{grp.day}</h3>
+          {grp.rows.map((g) => (
+            <GameRow key={g.id} game={g} />
+          ))}
         </section>
-        {games.map((game) => (
-          <GameSection key={game.id} game={game} />
-        ))}
-        <p className="foot">Placeholder sample data — static mockup, no live feed</p>
-      </main>
+      ))}
+    </main>
+  );
+}
+
+/* ================= Settings (FR-7) ================= */
+
+function SettingsView({ user, onSignOut }: { user: User; onSignOut: () => void }) {
+  return (
+    <main className="ws-main" style={{ maxWidth: 720 }}>
+      <h2 className="ws-leaguetitle">Settings</h2>
+      <div className="ws-pcard">
+        <div className="ws-phead">
+          <span className="ws-pavatar">
+            {user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name[0]}
+          </span>
+          <div className="ws-pmeta">
+            <h3 style={{ margin: 0 }}>{user.name}</h3>
+            <p className="ws-timeago" style={{ margin: '4px 0 0' }}>{user.email}</p>
+          </div>
+        </div>
+        <ul className="ws-plist">
+          <li>
+            <span className="ws-ll">Plan</span>
+            <span className="ws-lv ws-lv-badge">{user.plan}</span>
+          </li>
+          <li>
+            <span className="ws-ll">Member since</span>
+            <span className="ws-lv">{user.memberSince}</span>
+          </li>
+          <li>
+            <span className="ws-ll">Timezone</span>
+            <span className="ws-lv">{user.timezone}</span>
+          </li>
+          <li>
+            <span className="ws-ll">Alert channels</span>
+            <span className="ws-lv" style={{ color: 'var(--muted)' }}>Coming soon</span>
+          </li>
+          <li>
+            <span className="ws-ll">Min. whale size</span>
+            <span className="ws-lv" style={{ color: 'var(--muted)' }}>Coming soon</span>
+          </li>
+          <li>
+            <span className="ws-ll">Session</span>
+            <button className="ws-btn ws-btn-danger ws-btn-sm" onClick={onSignOut}>
+              {Ic.out} Sign out
+            </button>
+          </li>
+        </ul>
+        <p className="ws-timeago" style={{ padding: '10px 16px 14px', margin: 0 }}>
+          Mock session — stored locally, cleared on sign-out. Real Google sign-in arrives with the
+          backend.
+        </p>
+      </div>
+    </main>
+  );
+}
+
+/* ================= AuthDialog (FR-6) ================= */
+
+function AuthDialog({ onClose, onSignIn }: { onClose: () => void; onSignIn: (u: User) => void }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Sign in">
+      <div className="ws-dialog">
+        <h3 style={{ margin: '0 0 4px' }}>Sign in to WhaleSonar</h3>
+        <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
+          Save watchlists and set whale alerts.
+        </p>
+        <button
+          className="ws-google"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            setTimeout(() => onSignIn(MOCK_USER), 900);
+          }}
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.86c2.26-2.09 3.58-5.16 3.58-8.81z" />
+            <path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.93-2.91l-3.86-3c-1.07.72-2.44 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.1A12 12 0 0 0 12 24z" />
+            <path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28v-3.1H1.29a12 12 0 0 0 0 10.76l3.98-3.1z" />
+            <path fill="#EA4335" d="M12 4.77c1.76 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.29 6.62l3.98 3.1C6.22 6.88 8.87 4.77 12 4.77z" />
+          </svg>
+          {busy ? 'Opening Google…' : 'Continue with Google'}
+        </button>
+        <p className="ws-mocknote">
+          <span className="ws-lock">{Ic.lock} MOCK SIGN-IN</span> — this demo has no backend. Google
+          button is a placeholder; a fake profile is stored in your browser only.
+        </p>
+        <button className="ws-x" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ================= App shell ================= */
+
+export default function App() {
+  const [mounted, setMounted] = useState(false);
+  const [view, setView] = useState<View>({ kind: 'home' });
+  const [user, setUser] = useState<User | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+    setUser(loadUser());
+  }, []);
+
+  const games = useMemo(() => (mounted ? getGames() : []), [mounted]);
+
+  function doSignOut() {
+    setUser(null);
+    saveUser(null);
+    setView({ kind: 'home' });
+  }
+
+  function goLeague(v: View) {
+    setView(v);
+  }
+
+  const leagueNav = (lg: League) => (
+    <button
+      className={`ws-navbtn${view.kind === 'league' && view.league === lg ? ' active' : ''}`}
+      onClick={() => setView({ kind: 'league', league: lg })}
+    >
+      {lg}
+    </button>
+  );
+
+  function nav() {
+    return (
+      <>
+        <button className={`ws-navbtn${view.kind === 'home' ? ' active' : ''}`} onClick={() => setView({ kind: 'home' })}>
+          Home
+        </button>
+        {leagueNav('NBA')}
+        {leagueNav('NFL')}
+      </>
+    );
+  }
+
+  if (!mounted) {
+    return (
+      <div className="ws-loading">
+        <span className="ws-logo">◈</span> WHALESONAR — <span className="ws-pulse-dot" /> loading tape…
+      </div>
+    );
+  }
+
+  return (
+    <div className="ws-app">
+      <header className="ws-header">
+        <div className="ws-headerinner">
+          <button className="ws-brand" onClick={() => setView({ kind: 'home' })}>
+            <span className="ws-logo">◈</span> WHALESONAR
+          </button>
+          <nav className="ws-topnav">{nav()}</nav>
+          <div className="ws-header-right">
+            {user ? (
+              <>
+                <span className="ws-userchip" title={user.email}>
+                  <span className="ws-uchip-avatar">
+                    {user.avatarUrl ? <img src={user.avatarUrl} alt="" /> : user.name[0]}
+                  </span>
+                  {user.name.split(' ')[0]}
+                </span>
+                <button className="ws-iconbtn" onClick={() => setView({ kind: 'settings' })} aria-label="Settings">
+                  {Ic.gear}
+                </button>
+              </>
+            ) : (
+              <button className="ws-btn ws-btn-primary ws-btn-sm" onClick={() => setAuthOpen(true)}>
+                Sign in
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <Ticker games={games} />
+
+      <div className="ws-body">
+        <aside className="ws-aside">
+          <div className="ws-aside-label">CATEGORIES</div>
+          {nav()}
+        </aside>
+        {view.kind === 'home' && <HomeView games={games} goLeague={goLeague} />}
+        {view.kind === 'league' && <LeagueView league={view.league} games={games} />}
+        {view.kind === 'settings' && user && <SettingsView user={user} onSignOut={doSignOut} />}
+        {view.kind === 'settings' && !user && (
+          <main className="ws-main">
+            <div className="ws-empty">
+              Sign in to view settings.{' '}
+              <button className="ws-btn ws-btn-ghost ws-btn-sm" onClick={() => setAuthOpen(true)}>
+                Sign in
+              </button>
+            </div>
+          </main>
+        )}
+      </div>
+
+      <nav className="ws-tabbar">
+        <button className={view.kind === 'home' ? 'active' : ''} onClick={() => setView({ kind: 'home' })}>
+          Home
+        </button>
+        <button className={view.kind === 'league' && view.league === 'NBA' ? 'active' : ''} onClick={() => setView({ kind: 'league', league: 'NBA' })}>
+          NBA
+        </button>
+        <button className={view.kind === 'league' && view.league === 'NFL' ? 'active' : ''} onClick={() => setView({ kind: 'league', league: 'NFL' })}>
+          NFL
+        </button>
+        <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
+          Settings
+        </button>
+      </nav>
+
+      {authOpen && (
+        <AuthDialog
+          onClose={() => setAuthOpen(false)}
+          onSignIn={(u) => {
+            setUser(u);
+            saveUser(u);
+            setAuthOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 }
