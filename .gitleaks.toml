@@ -15,4 +15,8 @@ regexes = [
   '''(?i)dummy[a-z0-9]*key''',   # dummy*key placeholders
   '''(?i)fake[a-z0-9]*key''',    # fake*key placeholders
   '''(?i)testnet[a-z0-9]*key''', # testnet*key placeholders
+  # docs-only curl basic-auth examples (PR #46: curl-auth-user rule flags these;
+  # fix-ci could not resolve it because the finding lives in a doc example)
+  '''curl [^\r\n]*-u admin:wrong''',   # documented negative test: intentional wrong password
+  '''-u "\$[A-Z_]+:\$[A-Z_]+"''',       # curl fed by env-var placeholders, e.g. -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD"
 ]

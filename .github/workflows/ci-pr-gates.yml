@@ -13,6 +13,10 @@
 # behavior requires pull-requests:write (reproduced: community discussion
 # #207488). Keep both issues:write and pull-requests:write.
 # v4.6: checkout fetch-depth 0 in the gates job (bug #22).
+# hip-testing v3 (2026-11-28): gitleaks-action bumped to v3 (node24) and the
+# config is passed via GITLEAKS_CONFIG env — the action declares NO inputs, so the
+# earlier `with: config-path:` was silently ignored and the scan ran with default
+# rules only (stuck PR #46). .gitleaks.toml now actually loads.
 # v4.5: gitleaks-action v2 now requires GITHUB_TOKEN passed explicitly (breaking
 # change); TEST/LINT/COVERAGE command vars get fallbacks so an unset repo var
 # cannot blank out run: (GitHub rejects expression-only run: when it is empty).
@@ -69,11 +73,10 @@ jobs:
           python scripts/check_coverage_floor.py --min 70
 
       - name: Secret scan
-        uses: gitleaks/gitleaks-action@v2        # fail on any leak in diff
-        with:
-          config-path: .gitleaks.toml            # default rules + dummy-fixture allowlist (2026-11-25)
+        uses: gitleaks/gitleaks-action@v3        # v3 = node24 runtime; config arrives via ENV (the action declares NO inputs — a `with:` block is silently ignored, which is how PR #46 got stuck: .gitleaks.toml never loaded)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # required by gitleaks-action v2 (breaking change)
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # required by gitleaks-action v2+ (breaking change)
+          GITLEAKS_CONFIG: .gitleaks.toml             # env var, NOT an action input: default rules + dummy-fixture/curl-example allowlists
 
       - name: Diff-size cap
         # >600 changed lines (excluding generated/tests/lockfiles) => auto-blocked.
