@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: 9a88821 · generated: 2026-11-29 · pack owner: funcoin68 -->
+<!-- source commit: d589999 · generated: 2026-11-29 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -22,7 +22,7 @@ BASIC_AUTH_PASSWORD) live in the Vercel dashboard only — never in the repo.
 ## 1. Module map
 - `src/kalshi_testing/` (5 files) — Application code — kalshi_testing (Python). __init__.py, auth.py, nba_scanner.py, persistence.py, server.py
 - `src/lighter_testing/` (6 files) — Application code — lighter_testing (Python). __init__.py, api_keys.py, client.py, markets.py, order_debug.py, orders.py
-- `web/` (9 files) — Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated. .env.example, .gitignore, layout.tsx, middleware.ts, next-env.d.ts, next.config.ts, package.json, page.tsx … (+1)
+- `web/` (11 files) — Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated. .env.example, .gitignore, eslint.config.mjs, globals.css, layout.tsx, middleware.ts, next-env.d.ts, next.config.ts … (+3)
 - `tests/` (11 files) — pytest suite (mirrors src/). test_api_keys.py, test_client.py, test_dotenv_loading.py, test_kalshi_auth.py, test_kalshi_server.py, test_markets.py, test_nba_scanner.py, test_order_debug.py … (+3)
 - `scripts/` (33 files) — PIPELINE glue (stage 1-10) — not app code. _pipeline_lib.py, assemble_context.py, build_context_pack.py, build_outcome_record.py, build_review_packet.py, check_coverage_floor.py, check_diff_size.py, check_merge_eligibility.py … (+25)
 - `.github/workflows/` (16 files) — PIPELINE workflows — human-owned, agents never edit. ci-pr-gates.yml, conflict-resolver.yml, fix-ci.yml, onboarding-pack.yml, review-agent.yml, stage10-learn.yml, stage3-proposal.yml, stage3-respond.yml … (+8)
@@ -89,19 +89,21 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `pyproject.toml` — 6 commits
 - `src/lighter_testing/__init__.py` — 6 commits
 - `src/lighter_testing/api_keys.py` — 6 commits
+- `SETUP.md` — 5 commits
 - `requirements.txt` — 5 commits
-- `SETUP.md` — 4 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 12 commits
-- `.github/workflows/ci-pr-gates.yml` — 7 commits
+- `docs/agent/onboarding-pack.md` — 13 commits
+- `.github/workflows/ci-pr-gates.yml` — 8 commits
 - `.github/workflows/stage5-implement.yml` — 5 commits
+- `.github/workflows/stage8b-qa-evidence.yml` — 4 commits
 - `scripts/build_context_pack.py` — 4 commits
-- `docs/agent/pack-curated.md` — 3 commits
 
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-11-29 — ci: deploy web/ (Next.js + basic auth) -- stage8b previews, stage9b prod, web PR build gate
+- 2026-11-29 — chore: regenerate onboarding pack (2026-11-29)
 - 2026-11-29 — onboarding pack: include the Vercel web app (web/)
 - 2026-11-29 — fix: gitleaks config compatible with 8.24.3 (action default), pin 8.30.1
 - 2026-11-29 — fix: gitleaks config compatible with 8.24.3 (action default), pin 8.30.1
@@ -120,9 +122,7 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-11-28 — Add fix-ci: bounded auto-repair loop for red verification/CI on agent PRs
 - 2026-11-27 — Update kalshi-scanner.service
 - 2026-11-27 — fix
-- 2026-11-27 — fix
-- 2026-11-27 — fix
-- (7 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
+- (8 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
 ## 9. Open risks / known debt
 - Vercel web app (`web/`) landed 2026-11-27; stage 9b's `vercel-prod` job stays
