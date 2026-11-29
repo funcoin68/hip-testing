@@ -24,7 +24,7 @@ a{color:inherit;text-decoration:none}
 .ws-brand{display:flex;align-items:center;gap:10px}
 .ws-brand .name{font-family:var(--mono);font-size:15px;font-weight:700;letter-spacing:.12em}
 .ws-brand .name span{color:var(--primary)}
-.ws-ticker{flex:1;max-height:36px;overflow:hidden;border-left:1px solid var(--border);display:none;
+.ws-ticker{flex:1;overflow:hidden;border-left:1px solid var(--border);display:none;
   -webkit-mask-image:linear-gradient(to right,transparent,#000 4%,#000 96%,transparent);
   mask-image:linear-gradient(to right,transparent,#000 4%,#000 96%,transparent)}
 @media(min-width:900px){.ws-ticker{display:block}}
