@@ -652,7 +652,7 @@ function HomeView({ games, goLeague }: { games: Game[]; goLeague: (v: View) => v
               {nbaLive ? `${nbaLive} LIVE` : '0 LIVE'}
             </span>
           </span>
-          <span className="ws-card-sub">Moneyline · Spreads · Totals</span>
+          <span className="ws-card-sub">Moneyline</span>
           {Ic.arrow}
         </button>
         <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NFL' })}>
@@ -662,7 +662,7 @@ function HomeView({ games, goLeague }: { games: Game[]; goLeague: (v: View) => v
               {nflLive ? `${nflLive} LIVE` : '0 LIVE'}
             </span>
           </span>
-          <span className="ws-card-sub">Moneyline · Spreads · Totals</span>
+          <span className="ws-card-sub">Moneyline</span>
           {Ic.arrow}
         </button>
       </div>
@@ -690,7 +690,7 @@ function LeagueView({ league, games }: { league: League; games: Game[] }) {
     <main className="ws-main">
       <div className="ws-leaguehead">
         <h2 className="ws-leaguetitle">{league}</h2>
-        <span className="ws-timeago">Moneyline · Spreads · Totals</span>
+        <span className="ws-timeago">Moneyline</span>
       </div>
       <div className="ws-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'active'} className={tab === 'active' ? 'active' : ''} onClick={() => setTab('active')}>
