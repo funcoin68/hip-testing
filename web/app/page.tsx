@@ -491,13 +491,15 @@ function WhaleChart({ game }: { game: Game }) {
 
 function Ticker({ games }: { games: Game[] }) {
   const now = Date.now();
+  // HIP-43: cap rendered feed rows; rows beyond the cap never enter the DOM.
+  const FEED_ROW_CAP = 1;
   const feed = useMemo(
     () =>
       games
         .filter((g) => g.status === 'live')
         .flatMap((g) => g.trades.slice(-8))
         .sort((a, b) => b.time - a.time)
-        .slice(0, 18),
+        .slice(0, FEED_ROW_CAP),
     [games],
   );
   const row = (t: WhaleTrade, i: number) => {
@@ -517,7 +519,6 @@ function Ticker({ games }: { games: Game[] }) {
     <div className="ws-ticker" aria-label="Live whale trade feed">
       <div className="ws-ticker-track">
         {feed.map(row)}
-        {feed.map((t, i) => row(t, i + 1000))}
       </div>
     </div>
   );
