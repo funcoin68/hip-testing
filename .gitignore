@@ -16,6 +16,8 @@ downloads/
 eggs/
 .eggs/
 lib/
+# ...but not the Whale Tracker web app's source lib/ (HIP-48)
+!web/lib/
 lib64/
 parts/
 sdist/

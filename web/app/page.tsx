@@ -2,8 +2,9 @@
 
 // WhaleSonar mockup (HIP-42 v2) — full interactive UI in one client page.
 // Data: deterministic mock per PRD §6.2 (seeded PRNG, schedule anchored to
-// Date.now() at mount). Auth: mocked Google sign-in (FR-8.3), isolated in
-// loadUser/saveUser below — swap point for real OAuth (FR-8.4).
+// Date.now() at mount). Auth: real Google OAuth (HIP-48) — sign-in goes
+// through the Supabase google-auth edge function; the session is an httpOnly
+// cookie read via /api/me and cleared via /api/logout.
 
 import { useEffect, useMemo, useState } from 'react';
 
@@ -200,31 +201,21 @@ function fmtRel(ts: number, now: number): string {
   return diff >= 0 ? `in ${h}h ${mm}m` : `${h}h ${mm}m ago`;
 }
 
-/* ================= auth (mock, FR-8.3) ================= */
+/* ================= auth (Google OAuth, HIP-48) ================= */
 
-const MOCK_USER: User = {
-  name: 'Alex Chen',
-  email: 'alex.chen@gmail.com',
-  avatarUrl:
-    'https://api.dicebear.com/9.x/initials/svg?seed=Alex%20Chen&backgroundColor=0c1220&fontFamily=Verdana&fontWeight=600',
+// Display-only profile fields not carried in the signed session payload.
+const SESSION_DEFAULTS = {
   plan: 'Free preview',
   memberSince: 'November 2026',
-  timezone: typeof Intl !== 'undefined'
-    ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York'
-    : 'America/New_York',
 };
 
-function loadUser(): User | null {
-  try {
-    return JSON.parse(localStorage.getItem('whalesonar-user') || 'null');
-  } catch {
-    return null;
-  }
+function clientTimezone(): string {
+  return typeof Intl !== 'undefined'
+    ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/New_York'
+    : 'America/New_York';
 }
-function saveUser(u: User | null) {
-  if (u) localStorage.setItem('whalesonar-user', JSON.stringify(u));
-  else localStorage.removeItem('whalesonar-user');
-}
+
+const GOOGLE_AUTH_URL = process.env.NEXT_PUBLIC_GOOGLE_AUTH_URL;
 
 /* ================= icons (inline SVG) ================= */
 
@@ -237,12 +228,6 @@ const Ic = {
   ext: (
     <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
       <path d="M4.5 2.5h5v5M9.5 2.5 5 7M8 6.5v3a.5.5 0 0 1-.5.5h-6a.5.5 0 0 1-.5-.5v-6a.5.5 0 0 1 .5-.5h3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-    </svg>
-  ),
-  lock: (
-    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-      <rect x="2" y="5" width="8" height="6" rx="1" stroke="currentColor" />
-      <path d="M4 5V3.5a2 2 0 1 1 4 0V5" stroke="currentColor" />
     </svg>
   ),
   arrow: (
@@ -761,8 +746,8 @@ function SettingsView({ user, onSignOut }: { user: User; onSignOut: () => void }
           </li>
         </ul>
         <p className="ws-timeago" style={{ padding: '10px 16px 14px', margin: 0 }}>
-          Mock session — stored locally, cleared on sign-out. Real Google sign-in arrives with the
-          backend.
+          Session is an httpOnly cookie minted by Google sign-in — cleared on
+          sign-out.
         </p>
       </div>
     </main>
@@ -771,8 +756,7 @@ function SettingsView({ user, onSignOut }: { user: User; onSignOut: () => void }
 
 /* ================= AuthDialog (FR-6) ================= */
 
-function AuthDialog({ onClose, onSignIn }: { onClose: () => void; onSignIn: (u: User) => void }) {
-  const [busy, setBusy] = useState(false);
+function AuthDialog({ onClose }: { onClose: () => void }) {
   return (
     <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Sign in">
       <div className="ws-dialog">
@@ -780,26 +764,22 @@ function AuthDialog({ onClose, onSignIn }: { onClose: () => void; onSignIn: (u: 
         <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
           Save watchlists and set whale alerts.
         </p>
-        <button
-          className="ws-google"
-          disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            setTimeout(() => onSignIn(MOCK_USER), 900);
-          }}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.86c2.26-2.09 3.58-5.16 3.58-8.81z" />
-            <path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.93-2.91l-3.86-3c-1.07.72-2.44 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.1A12 12 0 0 0 12 24z" />
-            <path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28v-3.1H1.29a12 12 0 0 0 0 10.76l3.98-3.1z" />
-            <path fill="#EA4335" d="M12 4.77c1.76 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.29 6.62l3.98 3.1C6.22 6.88 8.87 4.77 12 4.77z" />
-          </svg>
-          {busy ? 'Opening Google…' : 'Continue with Google'}
-        </button>
-        <p className="ws-mocknote">
-          <span className="ws-lock">{Ic.lock} MOCK SIGN-IN</span> — this demo has no backend. Google
-          button is a placeholder; a fake profile is stored in your browser only.
-        </p>
+        {GOOGLE_AUTH_URL ? (
+          <a className="ws-google" href={GOOGLE_AUTH_URL}>
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.86c2.26-2.09 3.58-5.16 3.58-8.81z" />
+              <path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.93-2.91l-3.86-3c-1.07.72-2.44 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.1A12 12 0 0 0 12 24z" />
+              <path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28v-3.1H1.29a12 12 0 0 0 0 10.76l3.98-3.1z" />
+              <path fill="#EA4335" d="M12 4.77c1.76 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.29 6.62l3.98 3.1C6.22 6.88 8.87 4.77 12 4.77z" />
+            </svg>
+            Continue with Google
+          </a>
+        ) : (
+          <p className="ws-mocknote">
+            Google sign-in is not configured for this deployment — set
+            NEXT_PUBLIC_GOOGLE_AUTH_URL (see docs/google-signin-setup.md).
+          </p>
+        )}
         <button className="ws-x" onClick={onClose} aria-label="Close">
           ✕
         </button>
@@ -818,14 +798,21 @@ export default function App() {
 
   useEffect(() => {
     setMounted(true);
-    setUser(loadUser());
+    fetch('/api/me')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.user) {
+          setUser({ ...data.user, ...SESSION_DEFAULTS, timezone: clientTimezone() });
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const games = useMemo(() => (mounted ? getGames() : []), [mounted]);
 
   function doSignOut() {
+    fetch('/api/logout', { method: 'POST' }).catch(() => {});
     setUser(null);
-    saveUser(null);
     setView({ kind: 'home' });
   }
 
@@ -929,16 +916,7 @@ export default function App() {
         </button>
       </nav>
 
-      {authOpen && (
-        <AuthDialog
-          onClose={() => setAuthOpen(false)}
-          onSignIn={(u) => {
-            setUser(u);
-            saveUser(u);
-            setAuthOpen(false);
-          }}
-        />
-      )}
+      {authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
     </div>
   );
 }
