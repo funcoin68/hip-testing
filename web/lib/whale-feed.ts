@@ -43,10 +43,20 @@ export async function fetchRecentWhaleTrades(
 // is in flight). supabase-js owns the socket lifecycle; we only ever add
 // and remove channels on this shared client.
 let sharedClient: SupabaseClient | null = null;
+let sharedUrl: string | null = null;
+let sharedAnonKey: string | null = null;
 
 function feedClient(supabaseUrl: string, anonKey: string): SupabaseClient {
   if (!sharedClient) {
     sharedClient = createClient(supabaseUrl, anonKey);
+    sharedUrl = supabaseUrl;
+    sharedAnonKey = anonKey;
+  } else if (supabaseUrl !== sharedUrl || anonKey !== sharedAnonKey) {
+    // Fail visibly: the shared client is bound to the first credentials it
+    // saw, so silently reusing it for a different project would be a bug.
+    throw new Error(
+      "whale-feed: supabaseUrl/anonKey changed after the shared client was created",
+    );
   }
   return sharedClient;
 }
