@@ -39,3 +39,38 @@ export async function fetchLeagueEvents(
   }
   return (await res.json()) as KalshiEventItem[];
 }
+
+// HIP-66: 30s in-memory cache keyed by the full input (league + status tab),
+// so switching back to a recently fetched tab renders instantly with zero
+// network requests and no background refresh. Only successful responses are
+// stored; failures are never cached, so the next switch retries.
+const TTL_MS = 30_000;
+const cache = new Map<string, { rows: KalshiEventItem[]; fetchedAt: number }>();
+
+// Synchronous lookup so a cache hit can render without ever flipping
+// `loading` (no spinner). Returns null — and evicts — once the entry is
+// older than the TTL.
+export function getCachedLeagueEvents(
+  league: "NBA" | "NFL",
+  tab: LeagueTab,
+): KalshiEventItem[] | null {
+  const key = `${league}:${tab}`;
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt >= TTL_MS) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.rows;
+}
+
+export async function fetchLeagueEventsCached(
+  supabaseUrl: string,
+  anonKey: string,
+  league: "NBA" | "NFL",
+  tab: LeagueTab,
+): Promise<KalshiEventItem[]> {
+  const rows = await fetchLeagueEvents(supabaseUrl, anonKey, league, tab);
+  cache.set(`${league}:${tab}`, { rows, fetchedAt: Date.now() });
+  return rows;
+}
