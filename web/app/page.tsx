@@ -916,13 +916,6 @@ export default function App() {
     };
   }, []);
 
-  // The whale alert auto-dismisses after 5s; a newer trade resets the timer.
-  useEffect(() => {
-    if (!alertTrade) return;
-    const timer = setTimeout(() => setAlertTrade(null), 5000);
-    return () => clearTimeout(timer);
-  }, [alertTrade]);
-
   useEffect(() => {
     setMounted(true);
     fetch('/api/me')
