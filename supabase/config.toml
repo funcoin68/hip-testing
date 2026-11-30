@@ -48,3 +48,8 @@ verify_jwt = true
 # browser already sends it); the data itself is anon-readable via RLS.
 [functions.whale-trades]
 verify_jwt = true
+
+# /kalshi-events: same posture as /whale-trades — anon key as Bearer, data
+# anon-readable via RLS on kalshi_events.
+[functions.kalshi-events]
+verify_jwt = true
