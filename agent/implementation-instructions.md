@@ -32,6 +32,22 @@ wrong back to the ticket. Never silently improvise around an approved plan.
   read-only unless the approved plan explicitly lists them (and migrations
   require the pack's migration convention to be followed exactly).
 
+- Time budget: the stage-5 job hard-times-out at 45 minutes, and the
+  steps that commit, push, and open your PR run only if your run ENDS
+  cleanly before that -- a timed-out run opens no PR, and work that was
+  never pushed dies with the ephemeral runner. Budget your run to finish
+  inside 40 minutes; the 5-minute buffer is for the repo's test command +
+  lint and for writing the PR body. Keep every working state committed
+  AND pushed as you go (checkpoint rule) -- never one big push at the
+  end. If you see at any point that the remaining work cannot fit, STOP
+  expanding scope: finish the slice you are on, run tests + lint on what
+  exists (flaky -> say so), write the PR body with an explicit DONE vs
+  REMAINS split, and end your run. The workflow opens the PR from what is
+  on the branch; fix-ci and stage-7 fix dispatches add the remaining
+  commits on the same branch, and re-dispatch is always available for the
+  next slice. A partial PR with honest gaps beats a timeout with nothing
+  pushed.
+
 - NEVER revert code you did not write for this ticket. Out-of-scope drift
   you notice mid-task — behavior that differs from what comments, fixtures,
   or docs describe — is almost always a HUMAN change pushed locally without
