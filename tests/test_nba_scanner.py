@@ -586,11 +586,21 @@ def _event(ticker: str, title: str) -> dict:
 
 def _espn_page(games: list) -> dict:
     """One ESPN scoreboard entry per (away_abbr, home_abbr, iso_start) triple,
-    in the real scoreboard shape (competitions[0].competitors[*].team)."""
-    return {
-        "events": [
+    in the real scoreboard shape (competitions[0].competitors[*].team). A
+    triple may be extended with (status_name, completed) — defaulting to
+    ("STATUS_SCHEDULED", False) — and a sixth element adds an explicit
+    status.type.endTime."""
+    events = []
+    for game in games:
+        away, home, start = game[:3]
+        status_name, completed = game[3:5] if len(game) > 3 else ("STATUS_SCHEDULED", False)
+        status_type = {"name": status_name, "completed": completed}
+        if len(game) > 5:
+            status_type["endTime"] = game[5]
+        events.append(
             {
                 "date": start,
+                "status": {"type": status_type},
                 "competitions": [
                     {
                         "competitors": [
@@ -600,9 +610,8 @@ def _espn_page(games: list) -> dict:
                     }
                 ],
             }
-            for away, home, start in games
-        ]
-    }
+        )
+    return {"events": events}
 
 
 def _kalshi_pages(tickers: list, market_tickers: list) -> list:
@@ -624,7 +633,7 @@ def test_espn_scoreboard_is_fetched_once_per_date_never_comma_joined(
     comma-joined param, so no HTTP 400 for the normal span."""
     espn_requests: list = []
     _stub_urlopen(monkeypatch, [], espn_requests=espn_requests)
-    assert nba_scanner.fetch_espn_tipoffs(NOW) == {}
+    assert nba_scanner.fetch_espn_games(NOW) == {}
     assert len(espn_requests) == 6
     dates = []
     for request in espn_requests:
@@ -646,7 +655,7 @@ def test_one_failing_date_raises_espn_fetch_error(monkeypatch: pytest.MonkeyPatc
     espn_requests: list = []
     _stub_urlopen(monkeypatch, [], espn_page=pages, espn_requests=espn_requests)
     with pytest.raises(nba_scanner.EspnFetchError, match="HTTP 400"):
-        nba_scanner.fetch_espn_tipoffs(NOW)
+        nba_scanner.fetch_espn_games(NOW)
     assert len(espn_requests) == 2  # stopped at the failing date
 
 
@@ -658,7 +667,113 @@ def test_espn_entry_without_competitor_abbreviations_raises(
     espn_page = {"events": [{"date": "2026-11-25T02:00:00Z", "competitions": []}]}
     _stub_urlopen(monkeypatch, [], espn_page=espn_page)
     with pytest.raises(nba_scanner.EspnFetchError, match="matchup"):
-        nba_scanner.fetch_espn_tipoffs(NOW)
+        nba_scanner.fetch_espn_games(NOW)
+
+
+# --- ESPN status / end time on the record (HIP-55) ---
+
+
+def test_espn_entry_without_a_status_block_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The single-error-seam contract covers the status block: a game with no
+    status.type.name/completed is a malformed payload, never silently
+    defaulted."""
+    espn_page = {
+        "events": [
+            {
+                "date": "2026-11-25T02:00:00Z",
+                "competitions": [
+                    {
+                        "competitors": [
+                            {"homeAway": "away", "team": {"abbreviation": "BOS"}},
+                            {"homeAway": "home", "team": {"abbreviation": "MIA"}},
+                        ]
+                    }
+                ],
+            }
+        ]
+    }
+    _stub_urlopen(monkeypatch, [], espn_page=espn_page)
+    with pytest.raises(nba_scanner.EspnFetchError, match="status"):
+        nba_scanner.fetch_espn_games(NOW)
+
+
+def test_fetch_espn_games_returns_status_completed_and_no_end_for_pre_game(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scheduled (not completed) game parses to its status name with
+    completed False and no end time."""
+    _stub_urlopen(
+        monkeypatch,
+        [],
+        espn_page=_espn_page([("BOS", "MIA", "2026-11-25T02:00:00Z")]),
+    )
+    games = nba_scanner.fetch_espn_games(NOW)
+    (game,) = games.values()
+    assert game.start_ts == "2026-11-25T02:00:00+00:00"
+    assert game.status == "STATUS_SCHEDULED"
+    assert game.completed is False
+    assert game.end_ts is None
+
+
+def test_fetch_espn_games_reads_an_explicit_end_time_when_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: when the ESPN payload carries an explicit end timestamp
+    (status.type.endTime), it is stored verbatim (normalized to ISO)."""
+    _stub_urlopen(
+        monkeypatch,
+        [],
+        espn_page=_espn_page(
+            [("BOS", "MIA", "2026-11-25T02:00:00Z", "STATUS_FINAL", True, "2026-11-25T04:07:00Z")]
+        ),
+    )
+    (game,) = nba_scanner.fetch_espn_games(NOW).values()
+    assert game.status == "STATUS_FINAL"
+    assert game.completed is True
+    assert game.end_ts == "2026-11-25T04:07:00+00:00"
+
+
+def test_matched_completed_game_sets_end_candidate_to_scan_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: a completed game with no explicit ESPN end gets the scan's own
+    timestamp as the end-time candidate; the status reaches the record."""
+    _stub_urlopen(
+        monkeypatch,
+        _kalshi_pages(["KXNBAGAME-26NOV24BOSMIA"], ["M-ML"]),
+        espn_page=_espn_page([("BOS", "MIA", "2026-11-24T17:00:00Z", "STATUS_FINAL", True)]),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
+    assert record.espn_status == "STATUS_FINAL"
+    assert record.espn_end_ts == NOW.isoformat()
+
+
+def test_matched_in_progress_game_has_status_but_null_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: a not-yet-completed event stores NULL end time (no sentinel)."""
+    _stub_urlopen(
+        monkeypatch,
+        _kalshi_pages(["KXNBAGAME-26NOV24BOSMIA"], ["M-ML"]),
+        espn_page=_espn_page([("BOS", "MIA", "2026-11-25T02:00:00Z", "STATUS_IN_PROGRESS", False)]),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
+    assert record.espn_status == "STATUS_IN_PROGRESS"
+    assert record.espn_end_ts is None
+
+
+def test_match_log_line_carries_the_espn_status(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    _stub_urlopen(
+        monkeypatch,
+        _kalshi_pages(["KXNBAGAME-26NOV24BOSMIA"], ["M-ML"]),
+        espn_page=_espn_page([("BOS", "MIA", "2026-11-25T02:00:00Z")]),
+    )
+    nba_scanner.discover_markets(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
+    err = capsys.readouterr().err
+    assert "KXNBAGAME-26NOV24BOSMIA: ESPN scheduled start 2026-11-25T02:00:00" in err
+    assert "STATUS_SCHEDULED" in err
 
 
 def test_espn_match_logs_scheduled_start(
@@ -953,6 +1068,8 @@ def test_discover_events_without_espn_match_leaves_start_ts_none(
     )
     (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
     assert record.espn_start_ts is None
+    assert record.espn_status is None  # no ESPN match -> all three fields None
+    assert record.espn_end_ts is None
     assert (record.away_team, record.home_team) == ("BOS", "MIA")
 
 
@@ -1052,7 +1169,7 @@ def test_nfl_espn_scoreboard_is_fetched_once_per_date_from_the_football_url(
     today+5 ET, one date per request — against the football/nfl endpoint."""
     espn_requests: list = []
     _stub_urlopen(monkeypatch, [], espn_requests=espn_requests)
-    assert nba_scanner.fetch_espn_tipoffs(NOW, nba_scanner.NFL) == {}
+    assert nba_scanner.fetch_espn_games(NOW, nba_scanner.NFL) == {}
     assert len(espn_requests) == 6
     dates = []
     for request in espn_requests:
