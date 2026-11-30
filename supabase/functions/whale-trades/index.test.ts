@@ -1,0 +1,224 @@
+// Behavioral tests for the /whale-trades edge function: the yes-normalization
+// rule (both sides), method handling, and the fail-closed CORS policy.
+// Imports the handler from handler.ts (not index.ts) so no server is started.
+// Run with: deno test --allow-env supabase/functions/whale-trades/
+// (--allow-env: the tests set/unset WHALE_TRADES_ALLOWED_ORIGINS per case.)
+
+import { handler, normalizeWhaleTrade, type WhaleTradeRow } from "./handler.ts";
+
+const ORIGIN = "https://www.oddsbuddy.us";
+
+function row(overrides: Partial<WhaleTradeRow>): WhaleTradeRow {
+  return {
+    id: 7,
+    market_ticker: "KXNBAGAME-26NOV24BOSMIA-BOS",
+    taker_outcome_side: "yes",
+    count_fp: 3000,
+    price_dollars: 0.89,
+    is_block_trade: false,
+    ts_ms: 1732492800000,
+    ...overrides,
+  };
+}
+
+function withOrigins<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const previous = Deno.env.get("WHALE_TRADES_ALLOWED_ORIGINS");
+  if (value === undefined) Deno.env.delete("WHALE_TRADES_ALLOWED_ORIGINS");
+  else Deno.env.set("WHALE_TRADES_ALLOWED_ORIGINS", value);
+  return fn().finally(() => {
+    if (previous === undefined) Deno.env.delete("WHALE_TRADES_ALLOWED_ORIGINS");
+    else Deno.env.set("WHALE_TRADES_ALLOWED_ORIGINS", previous);
+  });
+}
+
+Deno.test("normalize: side=yes passes the YES code and price through", () => {
+  const trade = normalizeWhaleTrade(row({}));
+  if (trade.outcome !== "BOS") {
+    throw new Error(`expected outcome BOS, got ${trade.outcome}`);
+  }
+  if (trade.price !== 0.89) {
+    throw new Error(`expected price 0.89, got ${trade.price}`);
+  }
+  if (trade.away !== "BOS" || trade.home !== "MIA") {
+    throw new Error(`expected BOS @ MIA, got ${trade.away} @ ${trade.home}`);
+  }
+  if (trade.notional_dollars !== 2670) {
+    throw new Error(`expected notional 2670, got ${trade.notional_dollars}`);
+  }
+  if (trade.id !== 7 || trade.ts_ms !== 1732492800000) {
+    throw new Error("id/ts_ms must pass through unchanged");
+  }
+});
+
+Deno.test("normalize: side=no maps to the complement outcome at 1 - price (AC fixture)", () => {
+  // Stored trade: side=no, price_dollars=0.37 on KXNFLGAME-26NOV30CARTB-CAR
+  // -> complement outcome TB at price 0.63.
+  const trade = normalizeWhaleTrade(
+    row({
+      market_ticker: "KXNFLGAME-26NOV30CARTB-CAR",
+      taker_outcome_side: "no",
+      count_fp: 8000,
+      price_dollars: 0.37,
+      is_block_trade: true,
+    }),
+  );
+  if (trade.outcome !== "TB") {
+    throw new Error(`expected complement outcome TB, got ${trade.outcome}`);
+  }
+  if (trade.price !== 0.63) {
+    throw new Error(`expected price 0.63, got ${trade.price}`);
+  }
+  if (trade.away !== "CAR" || trade.home !== "TB") {
+    throw new Error(`expected CAR @ TB, got ${trade.away} @ ${trade.home}`);
+  }
+  if (trade.notional_dollars !== 2960) {
+    throw new Error(`expected notional 2960 (8000 x 0.37 taker-side), got ${trade.notional_dollars}`);
+  }
+  if (trade.is_block_trade !== true) {
+    throw new Error("is_block_trade must pass through unchanged");
+  }
+});
+
+Deno.test("normalize: side=no on a home YES code complements to away", () => {
+  const trade = normalizeWhaleTrade(
+    row({ market_ticker: "KXNBAGAME-26NOV24BOSMIA-MIA", taker_outcome_side: "no", price_dollars: 0.4 }),
+  );
+  if (trade.outcome !== "BOS" || trade.price !== 0.6) {
+    throw new Error(`expected BOS @ 0.6, got ${trade.outcome} @ ${trade.price}`);
+  }
+});
+
+Deno.test("normalize: unparseable tickers and unknown sides raise, never guess", () => {
+  const bad: Partial<WhaleTradeRow>[] = [
+    { market_ticker: "MKT-AAA" }, // unknown series / no YES-code suffix
+    { market_ticker: "KXNBAGAME-26NOV24BOSMIA" }, // no YES-code suffix
+    { market_ticker: "KXNFLGAME-26NOV30CARTB-ATL" }, // YES code not in the matchup
+    { market_ticker: "KXNBAGAME-26NOV24XXXXXX-BOS" }, // team segment does not parse
+    { taker_outcome_side: "both" }, // unknown side
+  ];
+  for (const overrides of bad) {
+    let threw = false;
+    try {
+      normalizeWhaleTrade(row(overrides));
+    } catch {
+      threw = true;
+    }
+    if (!threw) {
+      throw new Error(`expected normalizeWhaleTrade to raise for ${JSON.stringify(overrides)}`);
+    }
+  }
+});
+
+Deno.test("unsupported methods return 405 with the Allow header", async () => {
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    const res = await handler(
+      new Request("https://example.supabase.co/functions/v1/whale-trades", { method }),
+    );
+    if (res.status !== 405) {
+      throw new Error(`expected 405 for ${method}, got ${res.status}`);
+    }
+    if (res.headers.get("Allow") !== "GET, OPTIONS") {
+      throw new Error(`expected Allow: GET, OPTIONS, got ${res.headers.get("Allow")}`);
+    }
+  }
+});
+
+Deno.test("preflight from the app origin gets 204 plus ACAO, methods and headers", async () => {
+  await withOrigins(ORIGIN, async () => {
+    const res = await handler(
+      new Request("https://example.supabase.co/functions/v1/whale-trades", {
+        method: "OPTIONS",
+        headers: {
+          Origin: ORIGIN,
+          "Access-Control-Request-Method": "GET",
+          "Access-Control-Request-Headers": "authorization",
+        },
+      }),
+    );
+    if (res.status !== 204) {
+      throw new Error(`expected 204 preflight, got ${res.status}`);
+    }
+    if (res.headers.get("Access-Control-Allow-Origin") !== ORIGIN) {
+      throw new Error(
+        `expected ACAO ${ORIGIN}, got ${res.headers.get("Access-Control-Allow-Origin")}`,
+      );
+    }
+    const methods = res.headers.get("Access-Control-Allow-Methods") ?? "";
+    if (!methods.includes("GET")) {
+      throw new Error(`expected Allow-Methods to include GET, got "${methods}"`);
+    }
+    const allowHeaders = res.headers.get("Access-Control-Allow-Headers") ?? "";
+    if (!allowHeaders.toLowerCase().includes("authorization")) {
+      throw new Error(`expected Allow-Headers to include authorization, got "${allowHeaders}"`);
+    }
+  });
+});
+
+Deno.test("requests from a non-allowlisted origin get no ACAO header", async () => {
+  await withOrigins(ORIGIN, async () => {
+    const res = await handler(
+      new Request("https://example.supabase.co/functions/v1/whale-trades", {
+        method: "OPTIONS",
+        headers: { Origin: "https://evil.example", "Access-Control-Request-Method": "GET" },
+      }),
+    );
+    if (res.headers.has("Access-Control-Allow-Origin")) {
+      throw new Error(
+        `expected no ACAO for evil.example, got ${res.headers.get("Access-Control-Allow-Origin")}`,
+      );
+    }
+  });
+});
+
+Deno.test("preflight with WHALE_TRADES_ALLOWED_ORIGINS unset fails closed (no ACAO)", async () => {
+  await withOrigins(undefined, async () => {
+    const res = await handler(
+      new Request("https://example.supabase.co/functions/v1/whale-trades", {
+        method: "OPTIONS",
+        headers: { Origin: ORIGIN, "Access-Control-Request-Method": "GET" },
+      }),
+    );
+    if (res.headers.has("Access-Control-Allow-Origin")) {
+      throw new Error(
+        `expected fail-closed (no ACAO), got ${res.headers.get("Access-Control-Allow-Origin")}`,
+      );
+    }
+  });
+});
+
+Deno.test("GET with SUPABASE env unset returns 500 and logs the missing var names", async () => {
+  const envKeys = ["SUPABASE_URL", "SUPABASE_ANON_KEY"];
+  const previous = envKeys.map((k) => [k, Deno.env.get(k)] as const);
+  Deno.env.delete("SUPABASE_URL");
+  Deno.env.delete("SUPABASE_ANON_KEY");
+
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  try {
+    const res = await handler(
+      new Request("https://example.supabase.co/functions/v1/whale-trades"),
+    );
+    if (res.status !== 500) {
+      throw new Error(`expected 500, got ${res.status}`);
+    }
+    const body = await res.json();
+    if (body.error !== "server misconfigured") {
+      throw new Error(`expected "server misconfigured" body, got ${JSON.stringify(body)}`);
+    }
+    const line = logged.find((l) => l.includes("missing required env var"));
+    if (!line || !line.includes("SUPABASE_URL") || !line.includes("SUPABASE_ANON_KEY")) {
+      throw new Error(
+        `expected a log line naming SUPABASE_URL and SUPABASE_ANON_KEY, got ${JSON.stringify(logged)}`,
+      );
+    }
+  } finally {
+    console.error = originalError;
+    for (const [key, value] of previous) {
+      if (value === undefined) Deno.env.delete(key);
+      else Deno.env.set(key, value);
+    }
+  }
+});

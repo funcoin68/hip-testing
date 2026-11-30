@@ -43,3 +43,8 @@ verify_jwt = false
 # here, and the function re-validates via auth.getUser (defense in depth).
 [functions.me]
 verify_jwt = true
+
+# /whale-trades requires the project anon key as the Bearer token (the
+# browser already sends it); the data itself is anon-readable via RLS.
+[functions.whale-trades]
+verify_jwt = true
