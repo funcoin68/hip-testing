@@ -79,14 +79,23 @@ jobs:
       - name: RLS smoke — anon can read, cannot write
         run: |
           eval "$(npx --yes supabase@${{ vars.SUPABASE_CLI_VERSION || 'latest' }} status -o env)"
+          # supabase CLI 3.x renamed status -o env output: ANON_KEY (was
+          # SUPABASE_ANON_KEY; SERVICE_ROLE_KEY / API_URL similarly). Resolve
+          # across BOTH generations and fail loudly if neither appears — a
+          # silent empty key surfaces as a confusing 401 from PostgREST.
+          ANON="${SUPABASE_ANON_KEY:-${ANON_KEY:-}}"
+          if [ -z "$ANON" ]; then
+            echo "::error::anon key missing — 'supabase status -o env' emitted neither SUPABASE_ANON_KEY nor ANON_KEY (CLI renamed its output?)"
+            exit 1
+          fi
           code=$(curl -s -o /tmp/rls-read.json -w "%{http_code}" \
             "http://127.0.0.1:54321/rest/v1/kalshi_events?select=*&limit=1" \
-            -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY")
+            -H "apikey: $ANON" -H "Authorization: Bearer $ANON")
           [ "$code" = "200" ] || { echo "::error::anon SELECT returned $code"; cat /tmp/rls-read.json; exit 1; }
           echo "anon SELECT allowed (expected)"
           code=$(curl -s -o /tmp/rls-write.json -w "%{http_code}" -X POST \
             "http://127.0.0.1:54321/rest/v1/kalshi_events" \
-            -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            -H "apikey: $ANON" -H "Authorization: Bearer $ANON" \
             -H "Content-Type: application/json" \
             -d '{"event_ticker":"RLS-SMOKE","title":"x","away_team":"A","home_team":"B"}')
           case "$code" in
