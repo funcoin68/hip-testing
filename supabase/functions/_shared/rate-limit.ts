@@ -28,7 +28,9 @@ const WINDOW_MS = 1000;
 
 // Above this many distinct IPs, each request first sweeps expired buckets and
 // then hard-caps the map by evicting the oldest entries, so the map cannot
-// grow without bound under a flood of distinct client IPs.
+// grow without bound under a flood of distinct client IPs. Caveat: eviction
+// can drop an ACTIVE client's bucket, resetting its count — under a
+// >=MAX_BUCKETS distinct-IP flood the limit weakens; it is not abuse-proof.
 const MAX_BUCKETS = 1000;
 
 export function createRateLimiter(options: RateLimiterOptions = {}) {
