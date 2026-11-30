@@ -12,3 +12,10 @@ stage 7.
 
 ## Corrections
 (none yet — first entries will come from your pilot PRs)
+
+
+# Correction candidates from PR #76
+
+1 fix commit(s) vs 1 implement commit(s). Review each fix diff; distill recurring patterns below.
+
+## 26ed8e67 — agent: address review comments (round 1)
