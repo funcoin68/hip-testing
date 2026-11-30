@@ -1,8 +1,9 @@
-// Behavioral tests for the CORS policy of the /me edge function (index.ts).
+// Behavioral tests for the CORS policy of the /me edge function. Imports the
+// handler from handler.ts (not index.ts) so no server is started.
 // Run with: deno test --allow-env supabase/functions/me/
 // (--allow-env: the tests set/unset ME_ALLOWED_ORIGINS per case.)
 
-import { handler } from "./index.ts";
+import { handler } from "./handler.ts";
 
 const ORIGIN = "https://www.oddsbuddy.us";
 
