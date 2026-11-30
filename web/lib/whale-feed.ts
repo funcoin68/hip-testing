@@ -21,6 +21,12 @@ export interface WhaleFeedItem {
 
 // The 8 most recent persisted whale trades, newest first, yes-normalized.
 // The gateway requires the anon key as Bearer (verify_jwt = true).
+// CORS for this endpoint is owned by the edge function, not this client:
+// supabase/functions/whale-trades/handler.ts (corsHeaders) emits
+// Access-Control-Allow-Origin only for origins listed in the deployed
+// WHALE_TRADES_ALLOWED_ORIGINS secret and fails closed (no ACAO) for every
+// other origin; the contract is pinned by
+// supabase/functions/whale-trades/index.test.ts.
 export async function fetchRecentWhaleTrades(
   supabaseUrl: string,
   anonKey: string,
