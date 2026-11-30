@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
+import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
 import {
   fetchRecentWhaleTrades,
   subscribeWhaleTrades,
@@ -591,37 +592,32 @@ function GameRow({ game }: { game: Game }) {
 /* ================= Home (FR-1) ================= */
 
 function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
-  // Live counts come from the same kalshi-events active-tab fetch the league
-  // pages use (HIP-60) — never from mock games.
-  const [liveCounts, setLiveCounts] = useState<Record<League, number>>({ NBA: 0, NFL: 0 });
+  // Active/live counts come from the league-counts edge function (HIP-64) —
+  // SQL aggregate COUNTs over kalshi_events, counts only.
+  const [counts, setCounts] = useState<Record<League, LeagueCounts>>({
+    NBA: { active: 0, live: 0 },
+    NFL: { active: 0, live: 0 },
+  });
   useEffect(() => {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     if (!supabaseUrl || !anonKey) {
-      console.warn('live counts disabled — missing NEXT_PUBLIC_SUPABASE_URL/ANON_KEY');
+      console.warn('league counts disabled — missing NEXT_PUBLIC_SUPABASE_URL/ANON_KEY');
       return;
     }
     let cancelled = false;
-    Promise.all([
-      fetchLeagueEvents(supabaseUrl, anonKey, 'NBA', 'active'),
-      fetchLeagueEvents(supabaseUrl, anonKey, 'NFL', 'active'),
-    ])
-      .then(([nba, nfl]) => {
+    fetchLeagueCounts(supabaseUrl, anonKey)
+      .then((data) => {
         if (cancelled) return;
-        setLiveCounts({
-          NBA: nba.filter((e) => e.espn_status === 'STATUS_IN_PROGRESS').length,
-          NFL: nfl.filter((e) => e.espn_status === 'STATUS_IN_PROGRESS').length,
-        });
+        setCounts(data);
       })
       .catch((err) => {
-        console.error('live counts fetch failed — cards show 0 LIVE', err);
+        console.error('league counts fetch failed — cards show 0 ACTIVE / 0 LIVE', err);
       });
     return () => {
       cancelled = true;
     };
   }, []);
-  const nbaLive = liveCounts.NBA;
-  const nflLive = liveCounts.NFL;
   return (
     <main className="ws-main">
       <div className="ws-hero">
@@ -638,8 +634,11 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
         <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NBA' })}>
           <span className="ws-card-top">
             <span className="ws-card-title">NBA</span>
-            <span className={`ws-count${nbaLive ? ' live' : ''}`}>
-              {nbaLive ? `${nbaLive} LIVE` : '0 LIVE'}
+            <span className="ws-card-counts">
+              <span className="ws-count">{`${counts.NBA.active} ACTIVE`}</span>
+              <span className={`ws-count${counts.NBA.live ? ' live' : ''}`}>
+                {counts.NBA.live ? `${counts.NBA.live} LIVE` : '0 LIVE'}
+              </span>
             </span>
           </span>
           <span className="ws-card-sub">Moneyline</span>
@@ -648,8 +647,11 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
         <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NFL' })}>
           <span className="ws-card-top">
             <span className="ws-card-title">NFL</span>
-            <span className={`ws-count${nflLive ? ' live' : ''}`}>
-              {nflLive ? `${nflLive} LIVE` : '0 LIVE'}
+            <span className="ws-card-counts">
+              <span className="ws-count">{`${counts.NFL.active} ACTIVE`}</span>
+              <span className={`ws-count${counts.NFL.live ? ' live' : ''}`}>
+                {counts.NFL.live ? `${counts.NFL.live} LIVE` : '0 LIVE'}
+              </span>
             </span>
           </span>
           <span className="ws-card-sub">Moneyline</span>
