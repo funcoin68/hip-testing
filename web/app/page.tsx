@@ -17,6 +17,7 @@ import {
   subscribeWhaleTrades,
   type WhaleFeedItem,
 } from '@/lib/whale-feed';
+import { leagueFromTicker } from '@/lib/ticker-league';
 
 /* ================= types ================= */
 
@@ -464,15 +465,21 @@ function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
   }, [trades]);
   // Live feed (HIP-57): at most 8 yes-normalized whale trades, newest first;
   // the track is duplicated so the marquee loops seamlessly.
-  const row = (t: WhaleFeedItem, i: number) => (
-    <div className="ws-tickitem" key={i}>
-      <span className="ws-dot" style={{ background: t.outcome === t.home ? 'var(--home)' : 'var(--away)' }} />
-      <span>{t.away} @ {t.home}</span>
-      <b className={t.outcome === t.home ? 'ws-c-home' : 'ws-c-away'}>{t.outcome}</b>
-      <span>{fmtFull(Math.round(t.notional_dollars))} @ {fmtPrice(Math.round(t.price * 100))}</span>
-      <span className="ws-timeago">{fmtRel(t.ts_ms, now)}</span>
-    </div>
-  );
+  const row = (t: WhaleFeedItem, i: number) => {
+    const league = leagueFromTicker(t.market_ticker);
+    return (
+      <div className="ws-tickitem" key={i}>
+        <span className="ws-dot" style={{ background: t.outcome === t.home ? 'var(--home)' : 'var(--away)' }} />
+        <span>
+          {league ? `${league}: ` : ''}
+          {t.away} @ {t.home}
+        </span>
+        <b className={t.outcome === t.home ? 'ws-c-home' : 'ws-c-away'}>{t.outcome}</b>
+        <span>{fmtFull(Math.round(t.notional_dollars))} @ {fmtPrice(Math.round(t.price * 100))}</span>
+        <span className="ws-timeago">{fmtRel(t.ts_ms, now)}</span>
+      </div>
+    );
+  };
   return (
     <div className="ws-ticker" aria-label="Live whale trade feed">
       <div ref={trackRef} className={`ws-ticker-track${scrolls ? ' ws-ticker-scroll' : ''}`}>
@@ -828,11 +835,13 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
 /* ================= WhaleAlertDialog (HIP-57) ================= */
 
 function WhaleAlertDialog({ trade, onClose }: { trade: WhaleFeedItem; onClose: () => void }) {
+  const league = leagueFromTicker(trade.market_ticker);
   return (
     <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Whale trade alert">
       <div className="ws-dialog">
         <h3 style={{ margin: '0 0 4px' }}>Whale trade</h3>
         <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
+          {league ? `${league}: ` : ''}
           {trade.away} @ {trade.home}
         </p>
         <p style={{ margin: '0 0 4px' }}>
