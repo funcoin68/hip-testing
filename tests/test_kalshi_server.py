@@ -918,6 +918,9 @@ def _run_with_trades(
     ws = _RecordingWs(incoming=frames)
     _stub_market_seams(monkeypatch, {"KXE-1": [market_ticker]}, ws)
     monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
+    # HIP-46: whale inserts resolve kalshi_market_id from kalshi_markets, so
+    # the replayed trades' market must exist there.
+    conn.markets[market_ticker] = {"id": 1, "market_ticker": market_ticker}
     _interrupt_first_reconnect(monkeypatch)
 
 
