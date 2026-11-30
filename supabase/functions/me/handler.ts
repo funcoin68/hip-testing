@@ -5,7 +5,7 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { verifyUserToken } from "./token.ts";
 
-function corsHeaders(req: Request): Record<string, string> {
+export function corsHeaders(req: Request): Record<string, string> {
   const allowed = (Deno.env.get("ME_ALLOWED_ORIGINS") ?? "")
     .split(",")
     .map((o) => o.trim())

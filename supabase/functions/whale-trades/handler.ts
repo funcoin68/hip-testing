@@ -143,7 +143,7 @@ export function normalizeWhaleTrade(row: WhaleTradeRow): NormalizedWhaleTrade {
   };
 }
 
-function corsHeaders(req: Request): Record<string, string> {
+export function corsHeaders(req: Request): Record<string, string> {
   const allowed = (Deno.env.get("WHALE_TRADES_ALLOWED_ORIGINS") ?? "")
     .split(",")
     .map((o) => o.trim())

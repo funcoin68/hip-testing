@@ -30,7 +30,8 @@
 // never serving. The request handler lives in handler.ts so tests can import
 // it without starting a server.
 
-import { handler } from "./handler.ts";
+import { corsHeaders, handler } from "./handler.ts";
+import { createRateLimiter } from "../_shared/rate-limit.ts";
 
 if (!Deno.env.get("ME_ALLOWED_ORIGINS")) {
   console.warn(
@@ -39,4 +40,7 @@ if (!Deno.env.get("ME_ALLOWED_ORIGINS")) {
   );
 }
 
-Deno.serve(handler);
+// 4 req/s per client IP (HIP-59), in-memory, per-endpoint (this factory call
+// gives /me its own bucket map). 429s carry the same fail-closed ACAO logic
+// as normal responses.
+Deno.serve(createRateLimiter()(handler, { corsHeaders }));
