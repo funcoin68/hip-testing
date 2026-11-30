@@ -35,6 +35,12 @@ export async function handler(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders(req) });
   }
+  if (req.method !== "GET") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { Allow: "GET, OPTIONS", ...corsHeaders(req) },
+    });
+  }
 
   const token = req.headers.get("x-user-token");
   if (!token) {
@@ -45,6 +51,14 @@ export async function handler(req: Request): Promise<Response> {
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
   const sessionSecret = Deno.env.get("SESSION_SECRET");
   if (!supabaseUrl || !serviceRoleKey || !sessionSecret) {
+    // Names only, never values — makes "server misconfigured" self-diagnosing
+    // from the function logs instead of a silent 500.
+    const missing = [
+      supabaseUrl ? null : "SUPABASE_URL",
+      serviceRoleKey ? null : "SUPABASE_SERVICE_ROLE_KEY",
+      sessionSecret ? null : "SESSION_SECRET",
+    ].filter(Boolean);
+    console.error(`missing required env var(s): ${missing.join(", ")}`);
     return json({ error: "server misconfigured" }, 500, req);
   }
 
