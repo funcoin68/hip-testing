@@ -815,9 +815,9 @@ export default function App() {
 
   // Live whale feed (HIP-57): on load and on every return to the visible
   // tab, fetch the last 8 trades and subscribe to the Realtime broadcast
-  // channel; on hidden, unsubscribe and close the socket so no scroller
-  // updates or modals happen in the background. Newest trades prepend and
-  // evict beyond 8.
+  // channel; on hidden, unsubscribe the channel so no scroller updates or
+  // modals happen in the background (the shared socket stays open — HIP-58).
+  // Newest trades prepend and evict beyond 8.
   useEffect(() => {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
