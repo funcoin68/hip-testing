@@ -2,9 +2,10 @@
 
 // WhaleSonar mockup (HIP-42 v2) — full interactive UI in one client page.
 // Data: deterministic mock per PRD §6.2 (seeded PRNG, schedule anchored to
-// Date.now() at mount). Auth: real Google OAuth (HIP-48) — sign-in goes
-// through the Supabase google-auth edge function; the session is an httpOnly
-// cookie read via /api/me and cleared via /api/logout.
+// Date.now() at mount). Auth: real Google OAuth (HIP-49) — sign-in starts at
+// the app's own /auth/google route; Google redirects back to /auth/callback,
+// which mints the session cookie (httpOnly), read via /api/me and cleared via
+// /api/logout.
 
 import { useEffect, useMemo, useState } from 'react';
 
@@ -215,7 +216,7 @@ function clientTimezone(): string {
     : 'America/New_York';
 }
 
-const GOOGLE_AUTH_URL = process.env.NEXT_PUBLIC_GOOGLE_AUTH_URL;
+const GOOGLE_AUTH_URL = '/auth/google';
 
 /* ================= icons (inline SVG) ================= */
 
@@ -764,22 +765,15 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
         <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
           Save watchlists and set whale alerts.
         </p>
-        {GOOGLE_AUTH_URL ? (
-          <a className="ws-google" href={GOOGLE_AUTH_URL}>
-            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.86c2.26-2.09 3.58-5.16 3.58-8.81z" />
-              <path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.93-2.91l-3.86-3c-1.07.72-2.44 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.1A12 12 0 0 0 12 24z" />
-              <path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28v-3.1H1.29a12 12 0 0 0 0 10.76l3.98-3.1z" />
-              <path fill="#EA4335" d="M12 4.77c1.76 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.29 6.62l3.98 3.1C6.22 6.88 8.87 4.77 12 4.77z" />
-            </svg>
-            Continue with Google
-          </a>
-        ) : (
-          <p className="ws-mocknote">
-            Google sign-in is not configured for this deployment — set
-            NEXT_PUBLIC_GOOGLE_AUTH_URL (see docs/google-signin-setup.md).
-          </p>
-        )}
+        <a className="ws-google" href={GOOGLE_AUTH_URL}>
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#4285F4" d="M23.5 12.27c0-.85-.08-1.66-.22-2.45H12v4.64h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.86c2.26-2.09 3.58-5.16 3.58-8.81z" />
+            <path fill="#34A853" d="M12 24c3.24 0 5.96-1.07 7.93-2.91l-3.86-3c-1.07.72-2.44 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.1A12 12 0 0 0 12 24z" />
+            <path fill="#FBBC05" d="M5.27 14.28A7.2 7.2 0 0 1 4.89 12c0-.79.14-1.56.38-2.28v-3.1H1.29a12 12 0 0 0 0 10.76l3.98-3.1z" />
+            <path fill="#EA4335" d="M12 4.77c1.76 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.29 6.62l3.98 3.1C6.22 6.88 8.87 4.77 12 4.77z" />
+          </svg>
+          Continue with Google
+        </a>
         <button className="ws-x" onClick={onClose} aria-label="Close">
           ✕
         </button>
