@@ -43,7 +43,16 @@ WHALE_THRESHOLD_DOLLARS = Decimal("2499")
 # Trades priced at or above this many dollars per contract are never whales.
 WHALE_MAX_PRICE_DOLLARS = Decimal("0.90")
 
-_EVENT_FIELDS = ("event_ticker", "title", "url", "espn_start_ts", "away_team", "home_team")
+_EVENT_FIELDS = (
+    "event_ticker",
+    "title",
+    "url",
+    "espn_start_ts",
+    "away_team",
+    "home_team",
+    "espn_status",
+    "espn_end_ts",
+)
 _MARKET_FIELDS = ("event_id", "market_ticker", "title", "close_time")
 
 
@@ -182,7 +191,12 @@ def upsert_event(conn, record: EventRecord) -> int:
 
     A record matching the stored row issues no write at all; a changed
     record is updated in place (same id), so re-ingesting an event never
-    creates a second row.
+    creates a second row. ``espn_status`` is an ordinary compared field —
+    rewritten whenever ESPN's value changes. ``espn_end_ts`` follows the
+    first-seen-completed rule: once a non-null end time is stored, later
+    scans never overwrite it (the stored value wins before the comparison,
+    so an already-final event re-scanned unchanged is a noop); an event not
+    yet completed stores NULL — never a sentinel.
     """
     new = {
         "event_ticker": record.event_ticker,
@@ -191,32 +205,41 @@ def upsert_event(conn, record: EventRecord) -> int:
         "espn_start_ts": _iso_to_datetime(record.espn_start_ts),
         "away_team": record.away_team,
         "home_team": record.home_team,
+        "espn_status": record.espn_status,
+        "espn_end_ts": _iso_to_datetime(record.espn_end_ts),
     }
     row = conn.execute(
-        "select id, event_ticker, title, url, espn_start_ts, away_team, home_team "
-        "from kalshi_events where event_ticker = %s",
+        "select id, event_ticker, title, url, espn_start_ts, away_team, home_team, "
+        "espn_status, espn_end_ts from kalshi_events where event_ticker = %s",
         (record.event_ticker,),
     ).fetchone()
     existing = None if row is None else dict(zip(_EVENT_FIELDS, row[1:], strict=True))
+    if existing is not None and existing["espn_end_ts"] is not None:
+        # First-seen-completed: a stored end time is never overwritten.
+        new["espn_end_ts"] = existing["espn_end_ts"]
     action = plan_upsert(existing, new)
     if action == "insert":
         inserted = conn.execute(
             "insert into kalshi_events "
-            "(event_ticker, title, url, espn_start_ts, away_team, home_team) "
-            "values (%s, %s, %s, %s, %s, %s) returning id",
+            "(event_ticker, title, url, espn_start_ts, away_team, home_team, "
+            "espn_status, espn_end_ts) "
+            "values (%s, %s, %s, %s, %s, %s, %s, %s) returning id",
             tuple(new[name] for name in _EVENT_FIELDS),
         ).fetchone()
         return inserted[0]
     if action == "update":
         conn.execute(
             "update kalshi_events set title = %s, url = %s, espn_start_ts = %s, "
-            "away_team = %s, home_team = %s where event_ticker = %s",
+            "away_team = %s, home_team = %s, espn_status = %s, espn_end_ts = %s "
+            "where event_ticker = %s",
             (
                 new["title"],
                 new["url"],
                 new["espn_start_ts"],
                 new["away_team"],
                 new["home_team"],
+                new["espn_status"],
+                new["espn_end_ts"],
                 record.event_ticker,
             ),
         )

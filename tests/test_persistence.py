@@ -7,7 +7,7 @@ which statements were executed. The live psycopg seam (``connect``) is
 covered by the server tests via monkeypatch.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -37,12 +37,31 @@ class FakeConn:
         self.statements: list[str] = []
         self.commits = 0
         self._next_id = 1
-        self._result: tuple | None = None
+        self._result: tuple | list | None = None
+        # Stamped on inserted kalshi_events rows (the DB default now() in
+        # production); backfill-selection tests set it per seed.
+        self.created_at = datetime(2026, 11, 30, tzinfo=UTC)
 
     def execute(self, sql: str, params: tuple = ()) -> "FakeConn":
         self.statements.append(sql)
         self._result = None
-        if sql.startswith("select id, event_ticker"):
+        if sql.startswith("select id, event_ticker, espn_start_ts"):
+            # Backfill row selection: every row created at/after the cutoff.
+            cutoff = params[0]
+            self._result = [
+                (
+                    row["id"],
+                    row["event_ticker"],
+                    row["espn_start_ts"],
+                    row["away_team"],
+                    row["home_team"],
+                    row["espn_status"],
+                    row["espn_end_ts"],
+                )
+                for row in self.events.values()
+                if row["created_at"] >= cutoff
+            ]
+        elif sql.startswith("select id, event_ticker, title"):
             row = self.events.get(params[0])
             if row is not None:
                 self._result = (
@@ -53,9 +72,11 @@ class FakeConn:
                     row["espn_start_ts"],
                     row["away_team"],
                     row["home_team"],
+                    row["espn_status"],
+                    row["espn_end_ts"],
                 )
         elif sql.startswith("insert into kalshi_events"):
-            ticker, title, url, espn_start, away, home = params
+            ticker, title, url, espn_start, away, home, espn_status, espn_end = params
             self.events[ticker] = {
                 "id": self._next_id,
                 "event_ticker": ticker,
@@ -64,13 +85,26 @@ class FakeConn:
                 "espn_start_ts": espn_start,
                 "away_team": away,
                 "home_team": home,
+                "espn_status": espn_status,
+                "espn_end_ts": espn_end,
+                "created_at": self.created_at,
             }
             self._next_id += 1
             self._result = (self.events[ticker]["id"],)
+        elif sql.startswith("update kalshi_events set espn_status"):
+            espn_status, espn_end, row_id = params
+            row = next(r for r in self.events.values() if r["id"] == row_id)
+            row.update(espn_status=espn_status, espn_end_ts=espn_end)
         elif sql.startswith("update kalshi_events"):
-            title, url, espn_start, away, home, ticker = params
+            title, url, espn_start, away, home, espn_status, espn_end, ticker = params
             self.events[ticker].update(
-                title=title, url=url, espn_start_ts=espn_start, away_team=away, home_team=home
+                title=title,
+                url=url,
+                espn_start_ts=espn_start,
+                away_team=away,
+                home_team=home,
+                espn_status=espn_status,
+                espn_end_ts=espn_end,
             )
         elif sql.startswith("select id, event_id, market_ticker"):
             row = self.markets.get(params[0])
@@ -443,6 +477,92 @@ def test_event_without_a_start_time_gains_it_on_a_later_scan() -> None:
         2026, 11, 25, 2, 0, tzinfo=UTC
     )
     assert len(conn.writes("kalshi_events")) == 2  # the insert + this update
+
+
+# --- espn_status / espn_end_ts (HIP-55) ---
+
+
+def test_espn_status_is_written_on_insert_and_updated_on_change() -> None:
+    """AC: every scan rewrites the stored status to ESPN's current value."""
+    conn = FakeConn()
+    persistence.upsert_event(conn, _event_record(espn_status="STATUS_SCHEDULED"))
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["espn_status"] == "STATUS_SCHEDULED"
+    persistence.upsert_event(conn, _event_record(espn_status="STATUS_IN_PROGRESS"))
+    assert row["espn_status"] == "STATUS_IN_PROGRESS"
+    assert len(conn.writes("kalshi_events")) == 2  # the insert + this update
+
+
+def test_end_time_is_set_when_the_completion_candidate_arrives() -> None:
+    """AC: an in-progress event has a NULL end; once the scan reports it
+    completed (a candidate end arrives), the end is stored."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn, _event_record(espn_status="STATUS_IN_PROGRESS", espn_end_ts=None)
+    )
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["espn_end_ts"] is None  # not yet completed: NULL, no sentinel
+    persistence.upsert_event(
+        conn, _event_record(espn_status="STATUS_FINAL", espn_end_ts="2026-11-25T04:05:00+00:00")
+    )
+    assert row["espn_status"] == "STATUS_FINAL"
+    assert row["espn_end_ts"] == datetime(2026, 11, 25, 4, 5, tzinfo=UTC)
+
+
+def test_first_seen_end_time_is_never_overwritten_by_a_later_scan() -> None:
+    """AC (first-seen-completed): once an end time is stored, a later scan's
+    different candidate leaves it untouched — and when nothing else changed,
+    no UPDATE is issued at all (updated_at stays put)."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn, _event_record(espn_status="STATUS_FINAL", espn_end_ts="2026-11-25T04:05:00+00:00")
+    )
+    conn.statements.clear()
+    again_id = persistence.upsert_event(
+        conn, _event_record(espn_status="STATUS_FINAL", espn_end_ts="2026-11-25T09:30:00+00:00")
+    )
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert again_id == row["id"]
+    assert row["espn_end_ts"] == datetime(2026, 11, 25, 4, 5, tzinfo=UTC)  # first seen kept
+    assert conn.writes("kalshi_events") == []
+
+
+def test_first_seen_rule_still_updates_a_changed_status() -> None:
+    """The end time is pinned, but a status change on the same scan still
+    writes (the stored end rides along unchanged)."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn, _event_record(espn_status="STATUS_FINAL", espn_end_ts="2026-11-25T04:05:00+00:00")
+    )
+    persistence.upsert_event(
+        conn, _event_record(espn_status="STATUS_POSTPONED", espn_end_ts="2026-11-25T09:30:00+00:00")
+    )
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["espn_status"] == "STATUS_POSTPONED"
+    assert row["espn_end_ts"] == datetime(2026, 11, 25, 4, 5, tzinfo=UTC)
+
+
+# --- backfill row selection (HIP-55) ---
+
+
+def test_backfill_row_selection_is_bounded_by_the_48h_cutoff() -> None:
+    """AC: the backfill selects rows created in the trailing 48h — a row
+    created exactly at the cutoff is in, one second before it is out."""
+    from kalshi_testing import espn_backfill
+
+    conn = FakeConn()
+    cutoff = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+    conn.created_at = cutoff  # exactly at the boundary -> selected
+    persistence.upsert_event(conn, _event_record(event_ticker="KXNBAGAME-26NOV28BOSMIA"))
+    conn.created_at = cutoff - timedelta(seconds=1)  # one second too old -> excluded
+    persistence.upsert_event(conn, _event_record(event_ticker="KXNBAGAME-26NOV27NYKCHI"))
+    rows = espn_backfill.fetch_events_for_espn_backfill(conn, cutoff)
+    assert [row["event_ticker"] for row in rows] == ["KXNBAGAME-26NOV28BOSMIA"]
+    (row,) = rows
+    assert row["espn_start_ts"] == datetime(2026, 11, 25, 2, 0, tzinfo=UTC)
+    assert (row["away_team"], row["home_team"]) == ("BOS", "MIA")
+    assert row["espn_status"] is None
+    assert row["espn_end_ts"] is None
 
 
 # --- insert_whale_trade ---
