@@ -53,3 +53,8 @@ verify_jwt = true
 # anon-readable via RLS on kalshi_events.
 [functions.kalshi-events]
 verify_jwt = true
+
+# /league-counts: same posture as /kalshi-events — anon key as Bearer, counts
+# computed from anon-readable kalshi_events via RLS.
+[functions.league-counts]
+verify_jwt = true
