@@ -42,6 +42,7 @@ function corsHeaders(req: Request): Record<string, string> {
   const origin = req.headers.get("origin") ?? "";
   const headers: Record<string, string> = {
     "Access-Control-Allow-Headers": "authorization, x-user-token, content-type",
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
   };
   // Fail closed: only an explicitly allowlisted origin gets an ACAO header;
   // an empty allowlist means no cross-origin browser access at all.
@@ -59,7 +60,9 @@ function json(body: unknown, status: number, req: Request): Response {
   });
 }
 
-Deno.serve(async (req: Request) => {
+// Exported so index.test.ts can exercise the CORS policy without starting a
+// server; production serving happens via the import.meta.main guard below.
+export async function handler(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders(req) });
   }
@@ -145,4 +148,8 @@ Deno.serve(async (req: Request) => {
     200,
     req,
   );
-});
+}
+
+if (import.meta.main) {
+  Deno.serve(handler);
+}
