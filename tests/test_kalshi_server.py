@@ -1128,6 +1128,101 @@ def test_persistence_failure_log_redacts_the_db_password(
     assert "***" in captured.err
 
 
+# --- HIP-57: Realtime broadcast of persisted whale trades ---
+
+PARSEABLE_TICKER = "KXNFLGAME-26NOV30CARTB-CAR"
+
+
+def _no_side_whale_trade(**overrides) -> dict:
+    """An 8000-contract no-side trade at $0.37 = $2960 on a parseable NFL
+    ticker (normalizes to the complement outcome TB at 1 - 0.37 = 0.63)."""
+    return _whale_trade(
+        market_ticker=PARSEABLE_TICKER,
+        taker_outcome_side="no",
+        taker_book_side="no",
+        count_fp="8000",
+        yes_price_dollars="0.63",
+        no_price_dollars="0.37",
+        **overrides,
+    )
+
+
+def test_persisted_whale_trade_is_broadcast_yes_normalized_with_its_row_id(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """AC: after the insert commits, the yes-normalized trade is published on
+    the whale-trades channel with the persisted row id (dedup-able)."""
+    conn = FakeConn()
+    _run_with_trades(monkeypatch, [_no_side_whale_trade()], conn, market_ticker=PARSEABLE_TICKER)
+    rc = main()
+    capsys.readouterr()
+    assert rc == 0
+    assert len(conn.whale_trades) == 1
+    (broadcast,) = conn.broadcasts
+    assert broadcast["id"] == 1  # the inserted whale_trades row id
+    assert broadcast["market_ticker"] == PARSEABLE_TICKER
+    assert broadcast["away"] == "CAR"
+    assert broadcast["home"] == "TB"
+    assert broadcast["outcome"] == "TB"  # complement of the NO-side yes code CAR
+    assert broadcast["price"] == 0.63  # 1 - 0.37
+    assert broadcast["notional_dollars"] == 2960.0
+    assert broadcast["count_fp"] == 8000.0
+    assert broadcast["is_block_trade"] is False
+    assert broadcast["ts_ms"] == 1732492800000
+
+
+def test_broadcast_publish_failure_is_logged_with_the_trade_and_the_loop_continues(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """AC: a failed publish is logged with the trade identifier and never
+    blocks ingestion of subsequent trades — the second trade still inserts
+    and broadcasts."""
+    conn = FakeConn()
+    attempts: list[dict] = []
+    real_publish = server.persistence.publish_whale_trade
+
+    def fail_first_publish(conn_arg, payload):
+        attempts.append(payload)
+        if len(attempts) == 1:
+            raise RuntimeError("realtime unavailable")
+        real_publish(conn_arg, payload)
+
+    monkeypatch.setattr(server.persistence, "publish_whale_trade", fail_first_publish)
+    trades = [_no_side_whale_trade(), _no_side_whale_trade(ts_ms=1732492801000)]
+    _run_with_trades(monkeypatch, trades, conn, market_ticker=PARSEABLE_TICKER)
+    rc = main()
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert len(conn.whale_trades) == 2  # ingestion continued past the failure
+    assert len(attempts) == 2  # the second trade was still published
+    assert len(conn.broadcasts) == 1  # only the second publish reached the DB
+    failure_line = next(
+        line for line in captured.err.splitlines() if "whale broadcast publish failed" in line
+    )
+    assert PARSEABLE_TICKER in failure_line
+    assert "1732492800000" in failure_line
+
+
+def test_broadcast_is_skipped_when_the_insert_was_skipped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """AC: no market row -> no insert -> no broadcast (only persisted trades
+    are published), and the skip stays quiet — nothing was attempted."""
+    conn = FakeConn()
+    # The replayed trade's market is deliberately absent from kalshi_markets.
+    frames = (json.dumps({"type": "trade", "msg": _no_side_whale_trade()}),)
+    ws = _RecordingWs(incoming=frames)
+    _stub_market_seams(monkeypatch, {"KXE-1": [PARSEABLE_TICKER]}, ws)
+    monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
+    _interrupt_first_reconnect(monkeypatch)
+    rc = main()
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert conn.whale_trades == []
+    assert conn.broadcasts == []
+    assert "whale broadcast publish failed" not in captured.err
+
+
 def test_successful_scan_upserts_events_then_markets_into_supabase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -7,6 +7,7 @@ which statements were executed. The live psycopg seam (``connect``) is
 covered by the server tests via monkeypatch.
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -18,6 +19,7 @@ from kalshi_testing.persistence import (
     MissingSupabaseCredentialError,
     is_whale,
     load_db_config,
+    normalize_whale_trade,
     plan_upsert,
     side_price_dollars,
 )
@@ -34,6 +36,7 @@ class FakeConn:
         self.events: dict[str, dict] = {}  # event_ticker -> row
         self.markets: dict[str, dict] = {}  # market_ticker -> row
         self.whale_trades: list[dict] = []
+        self.broadcasts: list[dict] = []  # decoded realtime.send jsonb payloads
         self.statements: list[str] = []
         self.commits = 0
         self._next_id = 1
@@ -159,6 +162,10 @@ class FakeConn:
                 "ts_ms",
             )
             self.whale_trades.append(dict(zip(keys, params, strict=True)))
+            self._result = (self._next_id,)
+            self._next_id += 1
+        elif sql.startswith("select realtime.send"):
+            self.broadcasts.append(json.loads(params[0]))
         else:  # an unexpected statement is a test bug, never silently ignored
             raise AssertionError(f"FakeConn received unexpected SQL: {sql}")
         return self
@@ -621,6 +628,133 @@ def test_insert_whale_trade_missing_field_raises_instead_of_partial_insert() -> 
     with pytest.raises(KeyError):
         persistence.insert_whale_trade(conn, trade, Decimal("2.50"))
     assert conn.whale_trades == []
+
+
+def test_insert_whale_trade_returns_the_new_row_id() -> None:
+    """HIP-57: the insert returns the persisted row id so only persisted
+    trades get broadcast, with a dedup-able id."""
+    conn = FakeConn()
+    conn.markets["MKT-AAA"] = {"id": 42}
+    trade = {
+        "market_ticker": "MKT-AAA",
+        "taker_outcome_side": "yes",
+        "taker_book_side": "yes",
+        "count_fp": "500",
+        "yes_price_dollars": "2.50",
+        "is_block_trade": False,
+        "ts_ms": 1732492800000,
+    }
+    row_id = persistence.insert_whale_trade(conn, trade, side_price_dollars(trade))
+    assert isinstance(row_id, int)
+
+
+def test_insert_whale_trade_without_a_matching_market_returns_none(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """HIP-57: a skipped insert returns None so the caller never broadcasts
+    a trade that was not persisted."""
+    conn = FakeConn()
+    trade = {
+        "market_ticker": "MKT-UNKNOWN",
+        "taker_outcome_side": "yes",
+        "taker_book_side": "yes",
+        "count_fp": "500",
+        "yes_price_dollars": "2.50",
+        "is_block_trade": False,
+        "ts_ms": 1732492800000,
+    }
+    assert persistence.insert_whale_trade(conn, trade, side_price_dollars(trade)) is None
+    assert "MKT-UNKNOWN" in capsys.readouterr().err
+
+
+# --- normalize_whale_trade: the yes-normalized broadcast payload (HIP-57) ---
+
+
+def _raw_trade(**overrides) -> dict:
+    trade = {
+        "market_ticker": "KXNBAGAME-26NOV24BOSMIA-BOS",
+        "taker_outcome_side": "yes",
+        "taker_book_side": "yes",
+        "count_fp": "3000",
+        "is_block_trade": False,
+        "ts_ms": 1732492800000,
+    }
+    trade.update(overrides)
+    return trade
+
+
+def test_normalize_whale_trade_side_yes_passes_the_outcome_and_price_through() -> None:
+    """A yes-side taker bought the market's own YES contract: the outcome is
+    the ticker's YES code at the stored (taker-side) price, unchanged."""
+    payload = normalize_whale_trade(_raw_trade(), Decimal("0.89"))
+    assert payload == {
+        "market_ticker": "KXNBAGAME-26NOV24BOSMIA-BOS",
+        "away": "BOS",
+        "home": "MIA",
+        "outcome": "BOS",
+        "count_fp": 3000.0,
+        "price": 0.89,
+        "notional_dollars": 2670.0,  # 3000 x $0.89 — the money that moved
+        "is_block_trade": False,
+        "ts_ms": 1732492800000,
+    }
+
+
+def test_normalize_whale_trade_side_no_maps_to_the_complement_outcome() -> None:
+    """AC fixture: a stored trade with side=no and price_dollars=0.37 on
+    KXNFLGAME-26NOV30CARTB-CAR normalizes to the complement outcome TB at
+    1 - 0.37 = 0.63."""
+    trade = _raw_trade(
+        market_ticker="KXNFLGAME-26NOV30CARTB-CAR",
+        taker_outcome_side="no",
+        taker_book_side="no",
+        count_fp="8000",
+        is_block_trade=True,
+    )
+    payload = normalize_whale_trade(trade, Decimal("0.37"))
+    assert payload["away"] == "CAR"
+    assert payload["home"] == "TB"
+    assert payload["outcome"] == "TB"
+    assert payload["price"] == 0.63
+    assert payload["notional_dollars"] == 2960.0  # 8000 x $0.37 taker-side
+    assert payload["is_block_trade"] is True
+
+
+@pytest.mark.parametrize(
+    "ticker",
+    [
+        "MKT-AAA",  # no <event>-<yes code> shape / unknown series
+        "KXNBAGAME-26NOV24BOSMIA",  # no YES-code suffix at all
+        "KXNFLGAME-26NOV30CARTB-ATL",  # YES code in neither away nor home
+        "KXNBAGAME-26NOV24XXXXXX-BOS",  # team segment does not parse
+    ],
+    ids=["unknown-series", "no-yes-code", "yes-code-not-in-matchup", "bad-team-segment"],
+)
+def test_normalize_whale_trade_unparseable_tickers_raise_instead_of_guessing(
+    ticker: str,
+) -> None:
+    """The outcome is never guessed: any ticker the shared parse rule cannot
+    resolve raises ValueError (the caller logs and skips the broadcast)."""
+    with pytest.raises(ValueError):
+        normalize_whale_trade(_raw_trade(market_ticker=ticker), Decimal("0.50"))
+
+
+def test_normalize_whale_trade_unknown_side_raises() -> None:
+    with pytest.raises(ValueError):
+        normalize_whale_trade(_raw_trade(taker_outcome_side="both"), Decimal("0.50"))
+
+
+# --- publish_whale_trade: Realtime broadcast-from-database (HIP-57) ---
+
+
+def test_publish_whale_trade_sends_the_payload_on_the_whale_trades_channel() -> None:
+    conn = FakeConn()
+    payload = {"id": 7, "outcome": "TB", "price": 0.63}
+    persistence.publish_whale_trade(conn, payload)
+    assert conn.broadcasts == [payload]
+    (statement,) = [s for s in conn.statements if "realtime.send" in s]
+    assert "'whale_trade'" in statement  # broadcast event name
+    assert "'whale-trades'" in statement  # channel topic
 
 
 # --- fetch_markets_pending_result / set_winning_side (HIP-40) ---

@@ -211,11 +211,24 @@ def _persist_records(db_config: DbConfig, records: list[EventRecord]) -> None:
         conn.close()
 
 
-def _insert_whale_row(db_config: DbConfig, trade: dict, price_dollars: Decimal) -> None:
-    """Blocking insert of one whale trade (runs in a worker thread)."""
+def _insert_whale_row(db_config: DbConfig, trade: dict, price_dollars: Decimal) -> int | None:
+    """Blocking insert of one whale trade (runs in a worker thread); returns
+    the new row id, or None when the insert was skipped (no market row)."""
     conn = persistence.connect(db_config)
     try:
-        persistence.insert_whale_trade(conn, trade, price_dollars)
+        row_id = persistence.insert_whale_trade(conn, trade, price_dollars)
+        conn.commit()
+        return row_id
+    finally:
+        conn.close()
+
+
+def _publish_whale_row(db_config: DbConfig, payload: dict) -> None:
+    """Blocking Realtime broadcast of one normalized whale trade (runs in a
+    worker thread, on its own connection after the insert committed)."""
+    conn = persistence.connect(db_config)
+    try:
+        persistence.publish_whale_trade(conn, payload)
         conn.commit()
     finally:
         conn.close()
@@ -401,10 +414,24 @@ async def _run(
                 flush=True,
             )
             try:
-                await asyncio.to_thread(_insert_whale_row, db_config, trade, price)
+                row_id = await asyncio.to_thread(_insert_whale_row, db_config, trade, price)
             except Exception as exc:  # persistence failure must not kill the WS
                 print(
                     f"whale trade persistence failed: {_sanitized(exc, db_config)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return
+            if row_id is None:
+                return  # skipped (no market row): not persisted, not broadcast
+            try:
+                payload = persistence.normalize_whale_trade(trade, price)
+                payload["id"] = row_id  # dedup-able id from the persisted row
+                await asyncio.to_thread(_publish_whale_row, db_config, payload)
+            except Exception as exc:  # publish failure must not block the next trade
+                print(
+                    f"whale broadcast publish failed: market {trade.get('market_ticker')} "
+                    f"ts_ms={trade.get('ts_ms')} — {_sanitized(exc, db_config)}",
                     file=sys.stderr,
                     flush=True,
                 )

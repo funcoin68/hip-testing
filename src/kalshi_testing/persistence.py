@@ -24,6 +24,7 @@ the no price for a "no" taker.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -33,6 +34,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
+
+from kalshi_testing.nba_scanner import NFL, NFL_SERIES_TICKER, SERIES_TICKER, _parse_ticker_suffix
 
 if TYPE_CHECKING:
     from kalshi_testing.nba_scanner import EventRecord, MarketRecord
@@ -144,6 +147,80 @@ def side_price_dollars(trade: Mapping[str, Any]) -> Decimal:
         return Decimal(str(raw))
     except InvalidOperation as exc:
         raise ValueError(f"malformed {key} {raw!r}") from exc
+
+
+def normalize_whale_trade(trade: Mapping[str, Any], price_dollars: Decimal) -> dict[str, Any]:
+    """The yes-normalized broadcast payload for one persisted whale trade.
+
+    ``price_dollars`` is the taker-side price from ``side_price_dollars``.
+    The market ticker is ``<event_ticker>-<YES_CODE>``; the event ticker
+    encodes the ordered away/home Kalshi team codes (parsed by the shared
+    ``nba_scanner._parse_ticker_suffix`` rule, so this producer and the
+    whale-trades edge function emit identical codes). A "yes" taker bought
+    the YES code at ``price_dollars`` (passthrough); a "no" taker bought the
+    complement — the other of {away, home} — at ``1 - price_dollars``.
+    ``notional_dollars`` is ``count_fp x price_dollars``, the money that
+    actually moved, unchanged by normalization. An unknown side, series, or
+    yes code, or an unparseable ticker, raises ``ValueError`` — the outcome
+    is never guessed.
+    """
+    side = trade["taker_outcome_side"]
+    if side not in ("yes", "no"):
+        raise ValueError(f"unknown taker_outcome_side {side!r} — cannot normalize")
+    market_ticker = trade["market_ticker"]
+    event_ticker, sep, yes_code = market_ticker.rpartition("-")
+    if not sep or not event_ticker or not yes_code:
+        raise ValueError(f"market ticker {market_ticker!r} is not <event_ticker>-<YES_CODE>")
+    series = event_ticker.split("-", 1)[0]
+    if series == SERIES_TICKER:
+        parsed = _parse_ticker_suffix(event_ticker)  # NBA: fixed 3+3 split
+    elif series == NFL_SERIES_TICKER:
+        parsed = _parse_ticker_suffix(event_ticker, NFL)  # NFL: known-code split
+    else:
+        raise ValueError(f"market ticker {market_ticker!r} has unknown series {series!r}")
+    if parsed is None:
+        raise ValueError(f"market ticker {market_ticker!r} does not encode away/home teams")
+    _, away, home = parsed
+    if yes_code == away:
+        complement = home
+    elif yes_code == home:
+        complement = away
+    else:
+        raise ValueError(
+            f"yes code {yes_code!r} is neither away ({away}) nor home ({home}) "
+            f"in market ticker {market_ticker!r}"
+        )
+    try:
+        count_fp = Decimal(str(trade["count_fp"]))
+    except InvalidOperation as exc:
+        raise ValueError(f"malformed count_fp {trade['count_fp']!r}") from exc
+    outcome, price = (yes_code, price_dollars) if side == "yes" else (complement, 1 - price_dollars)
+    return {
+        "market_ticker": market_ticker,
+        "away": away,
+        "home": home,
+        "outcome": outcome,
+        "count_fp": float(count_fp),
+        "price": float(price),
+        "notional_dollars": float(count_fp * price_dollars),
+        "is_block_trade": bool(trade["is_block_trade"]),
+        "ts_ms": int(trade["ts_ms"]),
+    }
+
+
+def publish_whale_trade(conn, payload: Mapping[str, Any]) -> None:
+    """Broadcast one normalized whale trade to Realtime subscribers.
+
+    Uses broadcast-from-database (``realtime.send``) over the existing psycopg
+    seam, so no extra secrets are needed; the channel is public
+    (``is_private=false``) because ``whale_trades`` is already anon-readable
+    via RLS. Callers treat a failure here as non-fatal: the trade is already
+    persisted and the next trade must still ingest.
+    """
+    conn.execute(
+        "select realtime.send(%s::jsonb, 'whale_trade', 'whale-trades', false)",
+        (json.dumps(payload),),
+    )
 
 
 def is_whale(count_fp: Any, price_dollars: Decimal) -> bool:
@@ -312,15 +389,17 @@ def set_winning_side(conn, market_ticker: str, side: str) -> None:
     )
 
 
-def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -> None:
-    """Append one whale trade row (immutable — there is no update path).
+def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -> int | None:
+    """Append one whale trade row (immutable — there is no update path) and
+    return its id.
 
     The row is linked to its market via ``kalshi_market_id``, resolved from
     ``kalshi_markets`` by ticker; a ticker with no matching market row is
-    skipped with a warning on stderr instead of inserting an unlinked row.
-    ``price_dollars`` is the side-matched price from ``side_price_dollars``;
-    a missing trade field raises ``KeyError`` before any write, so no
-    partial row is ever inserted.
+    skipped with a warning on stderr instead of inserting an unlinked row,
+    and ``None`` is returned so the caller never broadcasts a trade that was
+    not persisted. ``price_dollars`` is the side-matched price from
+    ``side_price_dollars``; a missing trade field raises ``KeyError`` before
+    any write, so no partial row is ever inserted.
     """
     # Touch every trade field up front: a missing field raises KeyError
     # before any statement runs, preserving the no-partial-row guarantee.
@@ -340,11 +419,11 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
             file=sys.stderr,
             flush=True,
         )
-        return
-    conn.execute(
+        return None
+    inserted = conn.execute(
         "insert into whale_trades (market_ticker, kalshi_market_id, taker_outcome_side, "
         "taker_book_side, count_fp, price_dollars, is_block_trade, ts_ms) "
-        "values (%s, %s, %s, %s, %s, %s, %s, %s)",
+        "values (%s, %s, %s, %s, %s, %s, %s, %s) returning id",
         (
             market_ticker,
             market[0],
@@ -355,4 +434,5 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
             is_block_trade,
             ts_ms,
         ),
-    )
+    ).fetchone()
+    return inserted[0]
