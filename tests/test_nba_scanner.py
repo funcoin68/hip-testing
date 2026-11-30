@@ -588,27 +588,37 @@ def _espn_page(games: list) -> dict:
     """One ESPN scoreboard entry per (away_abbr, home_abbr, iso_start) triple,
     in the real scoreboard shape (competitions[0].competitors[*].team). A
     triple may be extended with (status_name, completed) — defaulting to
-    ("STATUS_SCHEDULED", False) — and a sixth element adds an explicit
-    status.type.endTime."""
+    ("STATUS_SCHEDULED", False) — a sixth element adds an explicit
+    status.type.endTime, and a seventh adds live game state: a dict with
+    optional "period" (status.period), "displayClock" (status.displayClock),
+    and "scores" ((away, home) score pair for the competitors' score fields).
+    """
     events = []
     for game in games:
         away, home, start = game[:3]
         status_name, completed = game[3:5] if len(game) > 3 else ("STATUS_SCHEDULED", False)
         status_type = {"name": status_name, "completed": completed}
-        if len(game) > 5:
+        if len(game) > 5 and game[5] is not None:
             status_type["endTime"] = game[5]
+        status = {"type": status_type}
+        competitors = [
+            {"homeAway": "away", "team": {"abbreviation": away}},
+            {"homeAway": "home", "team": {"abbreviation": home}},
+        ]
+        if len(game) > 6:
+            live = game[6]
+            for key in ("period", "displayClock"):
+                if key in live:
+                    status[key] = live[key]
+            if "scores" in live:
+                away_score, home_score = live["scores"]
+                competitors[0]["score"] = away_score
+                competitors[1]["score"] = home_score
         events.append(
             {
                 "date": start,
-                "status": {"type": status_type},
-                "competitions": [
-                    {
-                        "competitors": [
-                            {"homeAway": "away", "team": {"abbreviation": away}},
-                            {"homeAway": "home", "team": {"abbreviation": home}},
-                        ]
-                    }
-                ],
+                "status": status,
+                "competitions": [{"competitors": competitors}],
             }
         )
     return {"events": events}
@@ -760,6 +770,144 @@ def test_matched_in_progress_game_has_status_but_null_end(
     (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
     assert record.espn_status == "STATUS_IN_PROGRESS"
     assert record.espn_end_ts is None
+
+
+# --- live game state on the record (HIP-56) ---
+
+
+def test_in_progress_nba_game_attaches_period_clock_and_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: a live NBA game attaches period (status.period), time remaining
+    (status.displayClock), and home/away score (the competitors' score keyed
+    by homeAway) to the record."""
+    _stub_urlopen(
+        monkeypatch,
+        _kalshi_pages(["KXNBAGAME-26NOV24BOSMIA"], ["M-ML"]),
+        espn_page=_espn_page(
+            [
+                (
+                    "BOS",
+                    "MIA",
+                    "2026-11-24T17:00:00Z",
+                    "STATUS_IN_PROGRESS",
+                    False,
+                    None,
+                    {"period": 3, "displayClock": "7:42", "scores": ("88", "91")},
+                )
+            ]
+        ),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
+    assert record.espn_status == "STATUS_IN_PROGRESS"
+    assert record.espn_period == 3
+    assert record.espn_time_remaining == "7:42"
+    assert record.espn_away_score == 88
+    assert record.espn_home_score == 91
+
+
+def test_in_progress_nfl_game_attaches_period_clock_and_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: the same live-state fields attach for NFL — both sports share the
+    scoreboard payload shape."""
+    _stub_urlopen(
+        monkeypatch,
+        _nfl_pages(
+            [_nfl_event("KXNFLGAME-26NOV24BUFMIA", "Buffalo Bills at Miami Dolphins")],
+            ["M-ML"],
+        ),
+        espn_page=_espn_page(
+            [
+                (
+                    "BUF",
+                    "MIA",
+                    "2026-11-24T18:00:00Z",
+                    "STATUS_IN_PROGRESS",
+                    False,
+                    None,
+                    {"period": 2, "displayClock": "3:15", "scores": ("10", "14")},
+                )
+            ]
+        ),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.NFL)
+    assert record.espn_period == 2
+    assert record.espn_time_remaining == "3:15"
+    assert record.espn_away_score == 10
+    assert record.espn_home_score == 14
+
+
+def test_scheduled_game_attaches_no_live_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AC: an event not yet started keeps NULL live-state — even when the
+    scoreboard already carries placeholder values, nothing attaches before
+    the game is in progress."""
+    _stub_urlopen(
+        monkeypatch,
+        _kalshi_pages(["KXNBAGAME-26NOV24BOSMIA"], ["M-ML"]),
+        espn_page=_espn_page(
+            [
+                (
+                    "BOS",
+                    "MIA",
+                    "2026-11-25T02:00:00Z",
+                    "STATUS_SCHEDULED",
+                    False,
+                    None,
+                    {"period": 0, "displayClock": "0:00", "scores": ("0", "0")},
+                )
+            ]
+        ),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
+    assert record.espn_status == "STATUS_SCHEDULED"
+    assert record.espn_period is None
+    assert record.espn_time_remaining is None
+    assert record.espn_home_score is None
+    assert record.espn_away_score is None
+
+
+def test_in_progress_game_with_omitted_live_fields_stays_null(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: a field ESPN omits stays NULL — never fabricated. An in-progress
+    game whose payload carries no period/displayClock/score attaches NULLs."""
+    _stub_urlopen(
+        monkeypatch,
+        _kalshi_pages(["KXNBAGAME-26NOV24BOSMIA"], ["M-ML"]),
+        espn_page=_espn_page([("BOS", "MIA", "2026-11-24T17:00:00Z", "STATUS_IN_PROGRESS", False)]),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
+    assert record.espn_status == "STATUS_IN_PROGRESS"
+    assert record.espn_period is None
+    assert record.espn_time_remaining is None
+    assert record.espn_home_score is None
+    assert record.espn_away_score is None
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        {"period": "3"},  # wrong type: string
+        {"displayClock": 742},  # wrong type: number
+        {"scores": ("abc", "91")},  # non-numeric score
+    ],
+)
+def test_malformed_live_state_raises_espn_fetch_error(
+    monkeypatch: pytest.MonkeyPatch, live: dict
+) -> None:
+    """The single-error-seam contract covers live state: a present but
+    wrong-typed period/clock/score is a malformed payload, never silently
+    dropped or coerced."""
+    _stub_urlopen(
+        monkeypatch,
+        [],
+        espn_page=_espn_page(
+            [("BOS", "MIA", "2026-11-24T17:00:00Z", "STATUS_IN_PROGRESS", False, None, live)]
+        ),
+    )
+    with pytest.raises(nba_scanner.EspnFetchError, match="unparseable"):
+        nba_scanner.fetch_espn_games(NOW)
 
 
 def test_match_log_line_carries_the_espn_status(

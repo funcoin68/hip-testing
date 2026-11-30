@@ -74,9 +74,26 @@ class FakeConn:
                     row["home_team"],
                     row["espn_status"],
                     row["espn_end_ts"],
+                    row["espn_period"],
+                    row["espn_time_remaining"],
+                    row["espn_home_score"],
+                    row["espn_away_score"],
                 )
         elif sql.startswith("insert into kalshi_events"):
-            ticker, title, url, espn_start, away, home, espn_status, espn_end = params
+            (
+                ticker,
+                title,
+                url,
+                espn_start,
+                away,
+                home,
+                espn_status,
+                espn_end,
+                espn_period,
+                espn_time_remaining,
+                espn_home_score,
+                espn_away_score,
+            ) = params
             self.events[ticker] = {
                 "id": self._next_id,
                 "event_ticker": ticker,
@@ -87,6 +104,10 @@ class FakeConn:
                 "home_team": home,
                 "espn_status": espn_status,
                 "espn_end_ts": espn_end,
+                "espn_period": espn_period,
+                "espn_time_remaining": espn_time_remaining,
+                "espn_home_score": espn_home_score,
+                "espn_away_score": espn_away_score,
                 "created_at": self.created_at,
             }
             self._next_id += 1
@@ -96,7 +117,20 @@ class FakeConn:
             row = next(r for r in self.events.values() if r["id"] == row_id)
             row.update(espn_status=espn_status, espn_end_ts=espn_end)
         elif sql.startswith("update kalshi_events"):
-            title, url, espn_start, away, home, espn_status, espn_end, ticker = params
+            (
+                title,
+                url,
+                espn_start,
+                away,
+                home,
+                espn_status,
+                espn_end,
+                espn_period,
+                espn_time_remaining,
+                espn_home_score,
+                espn_away_score,
+                ticker,
+            ) = params
             self.events[ticker].update(
                 title=title,
                 url=url,
@@ -105,6 +139,10 @@ class FakeConn:
                 home_team=home,
                 espn_status=espn_status,
                 espn_end_ts=espn_end,
+                espn_period=espn_period,
+                espn_time_remaining=espn_time_remaining,
+                espn_home_score=espn_home_score,
+                espn_away_score=espn_away_score,
             )
         elif sql.startswith("select id, event_id, market_ticker"):
             row = self.markets.get(params[0])
@@ -540,6 +578,104 @@ def test_first_seen_rule_still_updates_a_changed_status() -> None:
     row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
     assert row["espn_status"] == "STATUS_POSTPONED"
     assert row["espn_end_ts"] == datetime(2026, 11, 25, 4, 5, tzinfo=UTC)
+
+
+# --- live game state: espn_period / espn_time_remaining / scores (HIP-56) ---
+
+
+def test_live_state_is_overwritten_by_each_scan_with_new_values() -> None:
+    """AC (latest-state): a scan with changed live values overwrites the
+    stored columns in place — no history rows."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn,
+        _event_record(
+            espn_status="STATUS_IN_PROGRESS",
+            espn_period=2,
+            espn_time_remaining="5:10",
+            espn_home_score=58,
+            espn_away_score=55,
+        ),
+    )
+    persistence.upsert_event(
+        conn,
+        _event_record(
+            espn_status="STATUS_IN_PROGRESS",
+            espn_period=3,
+            espn_time_remaining="7:42",
+            espn_home_score=91,
+            espn_away_score=88,
+        ),
+    )
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["espn_period"] == 3
+    assert row["espn_time_remaining"] == "7:42"
+    assert row["espn_home_score"] == 91
+    assert row["espn_away_score"] == 88
+    assert len(conn.writes("kalshi_events")) == 2  # the insert + this update
+
+
+def test_live_state_freezes_once_the_game_is_final() -> None:
+    """AC: once espn_end_ts is stored, later scans never change the live
+    columns — the final period/clock/score stay frozen even when the
+    incoming record carries different values."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn,
+        _event_record(
+            espn_status="STATUS_FINAL",
+            espn_end_ts="2026-11-25T04:05:00+00:00",
+            espn_period=4,
+            espn_time_remaining="0:00",
+            espn_home_score=102,
+            espn_away_score=99,
+        ),
+    )
+    persistence.upsert_event(
+        conn,
+        _event_record(
+            espn_status="STATUS_FINAL",
+            espn_end_ts="2026-11-25T04:05:00+00:00",
+            espn_period=4,
+            espn_time_remaining="0:00",
+            espn_home_score=104,  # a later scan's differing value loses...
+            espn_away_score=99,
+        ),
+    )
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["espn_home_score"] == 102  # ...to the stored frozen value
+    assert row["espn_period"] == 4
+    assert row["espn_time_remaining"] == "0:00"
+    assert row["espn_away_score"] == 99
+
+
+def test_final_event_rescanned_unchanged_issues_no_update() -> None:
+    """A final event re-scanned with the same frozen values is a noop: no
+    UPDATE statement, so updated_at never bumps after the game is over."""
+    conn = FakeConn()
+    record = _event_record(
+        espn_status="STATUS_FINAL",
+        espn_end_ts="2026-11-25T04:05:00+00:00",
+        espn_period=4,
+        espn_time_remaining="0:00",
+        espn_home_score=102,
+        espn_away_score=99,
+    )
+    persistence.upsert_event(conn, record)
+    conn.statements.clear()
+    persistence.upsert_event(conn, record)
+    assert conn.writes("kalshi_events") == []
+
+
+def test_scheduled_event_inserts_null_live_state() -> None:
+    """AC: an event not yet started stores NULL live columns."""
+    conn = FakeConn()
+    persistence.upsert_event(conn, _event_record(espn_status="STATUS_SCHEDULED"))
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["espn_period"] is None
+    assert row["espn_time_remaining"] is None
+    assert row["espn_home_score"] is None
+    assert row["espn_away_score"] is None
 
 
 # --- backfill row selection (HIP-55) ---
