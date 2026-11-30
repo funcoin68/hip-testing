@@ -38,7 +38,3 @@ deno_version = 2
 # Hello-world scope: the AC requires an unauthenticated curl to return 200.
 [functions.hello-world]
 verify_jwt = false
-
-# Google sign-in (HIP-48): Google OAuth redirects carry no JWT.
-[functions.google-auth]
-verify_jwt = false
