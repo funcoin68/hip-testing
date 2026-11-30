@@ -9,6 +9,12 @@
 
 import { useEffect, useMemo, useState } from 'react';
 
+import {
+  fetchRecentWhaleTrades,
+  subscribeWhaleTrades,
+  type WhaleFeedItem,
+} from '@/lib/whale-feed';
+
 /* ================= types ================= */
 
 type League = 'NBA' | 'NFL';
@@ -475,34 +481,24 @@ function WhaleChart({ game }: { game: Game }) {
 
 /* ================= Ticker (FR-1.4) ================= */
 
-function Ticker({ games }: { games: Game[] }) {
+function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
   const now = Date.now();
-  const feed = useMemo(
-    () =>
-      games
-        .filter((g) => g.status === 'live')
-        .flatMap((g) => g.trades.slice(-8))
-        .sort((a, b) => b.time - a.time),
-    [games],
+  // Live feed (HIP-57): at most 8 yes-normalized whale trades, newest first;
+  // the track is duplicated so the marquee loops seamlessly.
+  const row = (t: WhaleFeedItem, i: number) => (
+    <div className="ws-tickitem" key={i}>
+      <span className="ws-dot" style={{ background: t.outcome === t.home ? 'var(--home)' : 'var(--away)' }} />
+      <span>{t.away} @ {t.home}</span>
+      <b className={t.outcome === t.home ? 'ws-c-home' : 'ws-c-away'}>{t.outcome}</b>
+      <span>{fmtFull(Math.round(t.notional_dollars))} @ {fmtPrice(Math.round(t.price * 100))}</span>
+      <span className="ws-timeago">{fmtRel(t.ts_ms, now)}</span>
+    </div>
   );
-  const row = (t: WhaleTrade, i: number) => {
-    const g = games.find((x) => x.trades.includes(t))!;
-    const team = t.side === 'away' ? g.away : g.home;
-    return (
-      <div className="ws-tickitem" key={i}>
-        <span className="ws-dot" style={{ background: t.side === 'away' ? 'var(--away)' : 'var(--home)' }} />
-        <span>{g.away} @ {g.home}</span>
-        <b className={t.side === 'away' ? 'ws-c-away' : 'ws-c-home'}>{team}</b>
-        <span>{fmtFull(t.amount)} @ {fmtPrice(t.price)}</span>
-        <span className="ws-timeago">{fmtRel(t.time, now)}</span>
-      </div>
-    );
-  };
   return (
     <div className="ws-ticker" aria-label="Live whale trade feed">
       <div className="ws-ticker-track">
-        {feed.map(row)}
-        {feed.map((t, i) => row(t, i + 1000))}
+        {trades.map(row)}
+        {trades.map((t, i) => row(t, i + 1000))}
       </div>
     </div>
   );
@@ -782,6 +778,31 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/* ================= WhaleAlertDialog (HIP-57) ================= */
+
+function WhaleAlertDialog({ trade, onClose }: { trade: WhaleFeedItem; onClose: () => void }) {
+  return (
+    <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Whale trade alert">
+      <div className="ws-dialog">
+        <h3 style={{ margin: '0 0 4px' }}>Whale trade</h3>
+        <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
+          {trade.away} @ {trade.home}
+        </p>
+        <p style={{ margin: '0 0 4px' }}>
+          <b>{trade.outcome}</b> — {fmtFull(Math.round(trade.notional_dollars))} @{' '}
+          {fmtPrice(Math.round(trade.price * 100))}
+        </p>
+        <p className="ws-timeago" style={{ margin: 0 }}>
+          {fmtTime(trade.ts_ms)} · {fmtRel(trade.ts_ms, Date.now())}
+        </p>
+        <button className="ws-x" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* ================= App shell ================= */
 
 export default function App() {
@@ -789,6 +810,73 @@ export default function App() {
   const [view, setView] = useState<View>({ kind: 'home' });
   const [user, setUser] = useState<User | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [liveTrades, setLiveTrades] = useState<WhaleFeedItem[]>([]);
+  const [alertTrade, setAlertTrade] = useState<WhaleFeedItem | null>(null);
+
+  // Live whale feed (HIP-57): on load and on every return to the visible
+  // tab, fetch the last 8 trades and subscribe to the Realtime broadcast
+  // channel; on hidden, unsubscribe and close the socket so no scroller
+  // updates or modals happen in the background. Newest trades prepend and
+  // evict beyond 8.
+  useEffect(() => {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!supabaseUrl || !anonKey) {
+      // Same warn-and-skip pattern as the /me persistence path: a missing
+      // Vercel env must be visible in the console, not silently dead.
+      const missing = [
+        !supabaseUrl && 'NEXT_PUBLIC_SUPABASE_URL',
+        !anonKey && 'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+      ].filter(Boolean);
+      console.warn(`live whale feed disabled — missing: ${missing.join(', ')}`);
+      return;
+    }
+    let unsubscribe: (() => void) | null = null;
+    let cancelled = false;
+    const start = () => {
+      if (unsubscribe) return; // already live
+      fetchRecentWhaleTrades(supabaseUrl, anonKey)
+        .then((trades) => {
+          // Drop the result if the tab hid (or unmounted) mid-fetch: while
+          // hidden there must be no scroller updates.
+          if (!cancelled && document.visibilityState === 'visible') {
+            setLiveTrades(trades.slice(0, 8));
+          }
+        })
+        .catch((err) => {
+          console.error('whale trades fetch failed — ticker shows live trades only', err);
+        });
+      unsubscribe = subscribeWhaleTrades(supabaseUrl, anonKey, (trade) => {
+        setLiveTrades((prev) => [trade, ...prev.filter((t) => t.id !== trade.id)].slice(0, 8));
+        setAlertTrade(trade);
+      });
+    };
+    const stop = () => {
+      unsubscribe?.();
+      unsubscribe = null;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') start();
+      else {
+        stop();
+        setAlertTrade(null);
+      }
+    };
+    if (document.visibilityState === 'visible') start();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      stop();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // The whale alert auto-dismisses after 5s; a newer trade resets the timer.
+  useEffect(() => {
+    if (!alertTrade) return;
+    const timer = setTimeout(() => setAlertTrade(null), 5000);
+    return () => clearTimeout(timer);
+  }, [alertTrade]);
 
   useEffect(() => {
     setMounted(true);
@@ -917,7 +1005,7 @@ export default function App() {
         </div>
       </header>
 
-      <Ticker games={games} />
+      <Ticker trades={liveTrades} />
 
       <div className="ws-body">
         <aside className="ws-aside">
@@ -955,6 +1043,7 @@ export default function App() {
       </nav>
 
       {authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
+      {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} />}
     </div>
   );
 }
