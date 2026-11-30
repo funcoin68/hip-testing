@@ -1,14 +1,16 @@
 'use client';
 
 // WhaleSonar mockup (HIP-42 v2) — full interactive UI in one client page.
-// Data: deterministic mock per PRD §6.2 (seeded PRNG, schedule anchored to
-// Date.now() at mount). Auth: real Google OAuth (HIP-49) — sign-in starts at
-// the app's own /auth/google route; Google redirects back to /auth/callback,
-// which mints the session cookie (httpOnly), read via /api/me and cleared via
-// /api/logout.
+// Data: NBA/NFL league tabs load real kalshi_events rows via the
+// kalshi-events edge function (HIP-60); whale volume per game remains
+// deterministic mock data (seeded PRNG) with no aggregation. Auth: real
+// Google OAuth (HIP-49) — sign-in starts at the app's own /auth/google
+// route; Google redirects back to /auth/callback, which mints the session
+// cookie (httpOnly), read via /api/me and cleared via /api/logout.
 
 import { useEffect, useMemo, useState } from 'react';
 
+import { fetchLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import {
   fetchRecentWhaleTrades,
   subscribeWhaleTrades,
@@ -54,10 +56,9 @@ interface User {
 
 type View = { kind: 'home' } | { kind: 'league'; league: League } | { kind: 'settings' };
 
-/* ================= deterministic mock data (PRD §6.2) ================= */
+/* ============ mock whale tape (PRD §6.2) + real-event row mapping ============ */
 
 const HOUR = 3600e3;
-const DAY = 24 * HOUR;
 
 function fnv1a(s: string): number {
   let h = 2166136261;
@@ -77,9 +78,6 @@ function mulberry32(a: number): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-
-const NBA_TEAMS = ['ATL','BOS','BKN','CHA','CHI','CLE','DAL','DEN','DET','GSW','HOU','IND','LAC','LAL','MEM','MIA','MIL','MIN','NOP','NYK','OKC','ORL','PHI','PHX','POR','SAC','SAS','TOR','UTA','WAS'];
-const NFL_TEAMS = ['ARI','ATL','BAL','BUF','CAR','CHI','CIN','CLE','DAL','DEN','DET','GB','HOU','IND','JAX','KC','LV','LAC','LAR','MIA','MIN','NE','NO','NYG','NYJ','PHI','PIT','SF','SEA','TB','TEN','WAS'];
 
 function generateTrades(key: string, w0: number, sched: number, w1: number): WhaleTrade[] {
   const rand = mulberry32(fnv1a(key));
@@ -104,70 +102,32 @@ function generateTrades(key: string, w0: number, sched: number, w1: number): Wha
   return out.sort((a, b) => a.time - b.time);
 }
 
-function pickPair(pool: string[], seedKey: string): [string, string] {
-  const rand = mulberry32(fnv1a(`${seedKey}-teams`));
-  const i = Math.floor(rand() * pool.length);
-  let j = Math.floor(rand() * pool.length);
-  if (j === i) j = (j + 1) % pool.length;
-  return [pool[i], pool[j]];
-}
-
-const roundTo = (t: number, ms: number) => Math.round(t / ms) * ms;
-
-function buildGame(
-  league: League,
-  key: string,
-  sched: number,
-  status: GameStatus,
-  clock?: string,
-  awayScore?: number,
-  homeScore?: number,
-  preH = 6,
-): Game {
-  const pool = league === 'NBA' ? NBA_TEAMS : NFL_TEAMS;
-  const [away, home] = pickPair(pool, `${league}-${key}`);
+// Map a kalshi_events row (via the kalshi-events edge function) onto the
+// existing Game shape. kalshi_events has no clock or score columns, so
+// clock/awayScore/homeScore stay unset — the row renders the LIVE badge
+// without a clock rather than fabricated values. Whale trades stay mocked,
+// keyed by event_ticker and anchored to the real scheduled start.
+function rowToGame(row: KalshiEventItem, league: League): Game {
+  const scheduledStart = Date.parse(row.espn_start_ts);
+  const status: GameStatus =
+    row.espn_status === 'STATUS_FINAL'
+      ? 'final'
+      : row.espn_status === 'STATUS_IN_PROGRESS'
+        ? 'live'
+        : 'scheduled';
   const now = Date.now();
-  const w1 = status === 'final' ? sched + (league === 'NBA' ? 3 : 4) * HOUR : now;
+  const w1 = status === 'final' ? scheduledStart + 3 * HOUR : now;
   return {
-    id: `${league}-${key}`,
+    id: row.event_ticker,
     league,
-    away,
-    home,
-    scheduledStart: sched,
+    away: row.away_team,
+    home: row.home_team,
+    scheduledStart,
     status,
-    clock,
-    awayScore,
-    homeScore,
-    kalshiUrl: `https://kalshi.com/markets/${league.toLowerCase()}`,
-    trades: generateTrades(`${league}-${key}`, sched - preH * HOUR, sched, w1),
-  };
-}
-
-function getGames(): Game[] {
-  const now = Date.now();
-  const g: Game[] = [];
-  g.push(buildGame('NBA', 'active-0', roundTo(now - 1.6 * HOUR, 15 * 60e3), 'live', 'Q3 6:12', 78, 74, 6));
-  g.push(buildGame('NBA', 'active-1', roundTo(now - 0.7 * HOUR, 15 * 60e3), 'live', 'Q2 2:40', 41, 45, 6));
-  g.push(buildGame('NBA', 'active-2', roundTo(now + 1.4 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 6));
-  g.push(buildGame('NBA', 'active-3', roundTo(now + 2.8 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 6));
-  g.push(buildGame('NBA', 'active-4', roundTo(now + 5.2 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 6));
-  [4, 6.5, 8.5, 11, 26, 28.5, 31, 34].forEach((h, i) =>
-    g.push(buildGame('NBA', `final-${i}`, roundTo(now - h * HOUR, HOUR / 2), 'final', undefined, undefined, undefined, 6)));
-  g.push(buildGame('NFL', 'active-0', roundTo(now - 1.9 * HOUR, 15 * 60e3), 'live', '3rd 8:04', 17, 10, 8));
-  g.push(buildGame('NFL', 'active-1', roundTo(now + 2.2 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 8));
-  g.push(buildGame('NFL', 'active-2', roundTo(now + 5.5 * HOUR, 15 * 60e3), 'scheduled', undefined, undefined, undefined, 8));
-  [9, 12.5, 16, 30, 33.5, 37].forEach((h, i) =>
-    g.push(buildGame('NFL', `final-${i}`, roundTo(now - h * HOUR, HOUR / 2), 'final', undefined, undefined, undefined, 8)));
-  return g;
-}
-
-function gamesFor(league: League, games: Game[]) {
-  const gs = games.filter((g) => g.league === league);
-  return {
-    active: gs.filter((g) => g.status !== 'final').sort((a, b) => a.scheduledStart - b.scheduledStart),
-    finished: gs
-      .filter((g) => g.status === 'final' && g.scheduledStart >= Date.now() - 2 * DAY)
-      .sort((a, b) => b.scheduledStart - a.scheduledStart),
+    kalshiUrl:
+      row.url ??
+      `https://kalshi.com/markets/${league.toLowerCase()}/${row.event_ticker.toLowerCase()}`,
+    trades: generateTrades(row.event_ticker, scheduledStart - 6 * HOUR, scheduledStart, w1),
   };
 }
 
@@ -527,12 +487,14 @@ function GameRow({ game }: { game: Game }) {
             {fmtDay(game.scheduledStart)}
             <span className="ws-kick-sub">{fmtTime(game.scheduledStart)}</span>
           </span>
-          {game.status === 'live' && (
+          {/* kalshi_events has no clock/score columns — render the spans
+              only when a source provides them, never fabricated values. */}
+          {game.status === 'live' && game.clock !== undefined && (
             <span className="ws-clock">
               {game.clock} · {game.awayScore}–{game.homeScore}
             </span>
           )}
-          {game.status === 'final' && (
+          {game.status === 'final' && game.awayScore !== undefined && (
             <span className="ws-clock" style={{ color: 'var(--muted)' }}>
               {game.awayScore}–{game.homeScore} F
             </span>
@@ -610,9 +572,38 @@ function GameRow({ game }: { game: Game }) {
 
 /* ================= Home (FR-1) ================= */
 
-function HomeView({ games, goLeague }: { games: Game[]; goLeague: (v: View) => void }) {
-  const nbaLive = games.filter((g) => g.league === 'NBA' && g.status === 'live').length;
-  const nflLive = games.filter((g) => g.league === 'NFL' && g.status === 'live').length;
+function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
+  // Live counts come from the same kalshi-events active-tab fetch the league
+  // pages use (HIP-60) — never from mock games.
+  const [liveCounts, setLiveCounts] = useState<Record<League, number>>({ NBA: 0, NFL: 0 });
+  useEffect(() => {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!supabaseUrl || !anonKey) {
+      console.warn('live counts disabled — missing NEXT_PUBLIC_SUPABASE_URL/ANON_KEY');
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      fetchLeagueEvents(supabaseUrl, anonKey, 'NBA', 'active'),
+      fetchLeagueEvents(supabaseUrl, anonKey, 'NFL', 'active'),
+    ])
+      .then(([nba, nfl]) => {
+        if (cancelled) return;
+        setLiveCounts({
+          NBA: nba.filter((e) => e.espn_status === 'STATUS_IN_PROGRESS').length,
+          NFL: nfl.filter((e) => e.espn_status === 'STATUS_IN_PROGRESS').length,
+        });
+      })
+      .catch((err) => {
+        console.error('live counts fetch failed — cards show 0 LIVE', err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const nbaLive = liveCounts.NBA;
+  const nflLive = liveCounts.NFL;
   return (
     <main className="ws-main">
       <div className="ws-hero">
@@ -653,10 +644,44 @@ function HomeView({ games, goLeague }: { games: Game[]; goLeague: (v: View) => v
 
 /* ================= League (FR-2, FR-3) ================= */
 
-function LeagueView({ league, games }: { league: League; games: Game[] }) {
+function LeagueView({ league }: { league: League }) {
   const [tab, setTab] = useState<'active' | 'finished'>('active');
-  const board = gamesFor(league, games);
-  const list = tab === 'active' ? board.active : board.finished;
+  const [games, setGames] = useState<Game[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Real kalshi_events rows via the kalshi-events edge function (HIP-60);
+  // the function owns the active/finished rules, so a tab change refetches.
+  // Zero rows renders the explicit empty state — never a mock fallback.
+  useEffect(() => {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!supabaseUrl || !anonKey) {
+      setError('Events feed is not configured (missing Supabase env).');
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    fetchLeagueEvents(supabaseUrl, anonKey, league, tab)
+      .then((rows) => {
+        if (cancelled) return;
+        setGames(rows.map((r) => rowToGame(r, league)));
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error(`kalshi-events fetch failed (${league} ${tab})`, err);
+        setError('Failed to load events. Try again shortly.');
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [league, tab]);
+
+  const list = games;
 
   let lastDay = '';
   const dayGroups: { day: string; rows: Game[] }[] = [];
@@ -683,7 +708,9 @@ function LeagueView({ league, games }: { league: League; games: Game[] }) {
         {tab === 'finished' && <span className="ws-range-note">last 2 days only</span>}
       </div>
 
-      {list.length === 0 && (
+      {loading && <div className="ws-empty">Loading events…</div>}
+      {!loading && error && <div className="ws-empty">{error}</div>}
+      {!loading && !error && list.length === 0 && (
         <div className="ws-empty">No games in this window. Check back closer to tip-off.</div>
       )}
       {dayGroups.map((grp) => (
@@ -934,8 +961,6 @@ export default function App() {
       });
   }, []);
 
-  const games = useMemo(() => (mounted ? getGames() : []), [mounted]);
-
   function doSignOut() {
     fetch('/api/logout', { method: 'POST' }).catch(() => {});
     setUser(null);
@@ -1012,8 +1037,8 @@ export default function App() {
           <div className="ws-aside-label">CATEGORIES</div>
           {nav()}
         </aside>
-        {view.kind === 'home' && <HomeView games={games} goLeague={goLeague} />}
-        {view.kind === 'league' && <LeagueView league={view.league} games={games} />}
+        {view.kind === 'home' && <HomeView goLeague={goLeague} />}
+        {view.kind === 'league' && <LeagueView league={view.league} />}
         {view.kind === 'settings' && user && <SettingsView user={user} onSignOut={doSignOut} />}
         {view.kind === 'settings' && !user && (
           <main className="ws-main">
