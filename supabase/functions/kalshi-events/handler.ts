@@ -3,10 +3,10 @@
 // the top-level Deno.serve() in index.ts. See index.ts for the CORS and
 // auth design notes.
 //
-// Serves the web app's NBA/NFL league tabs from kalshi_events. kalshi_events
-// has no league column, so league is derived from the event_ticker series
-// prefix (KXNBAGAME- / KXNFLGAME- — the same constants the whale-trades
-// handler uses). Tab rules (HIP-60): active = espn_status is not
+// Serves the web app's NBA/NFL league tabs from kalshi_events. League is the
+// indexed kalshi_events.league column (HIP-63), filtered with an equality
+// predicate server-side; NULL-league rows (tickers matching no known series)
+// never match. Tab rules (HIP-60): active = espn_status is not
 // STATUS_FINAL; finished = STATUS_FINAL with espn_start_ts (the SCHEDULED
 // start, per the AC) inside the trailing 48 hours. Rows with NULL
 // espn_status or NULL espn_start_ts (no ESPN match yet) render no start
@@ -16,10 +16,7 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const SERIES_PREFIX: Record<string, string> = {
-  NBA: "KXNBAGAME-",
-  NFL: "KXNFLGAME-",
-};
+const LEAGUES = new Set(["NBA", "NFL"]);
 
 type Tab = "active" | "finished";
 const TABS = new Set<Tab>(["active", "finished"]);
@@ -36,16 +33,23 @@ export interface KalshiEventRow {
   espn_status: string | null;
   espn_end_ts: string | null;
   url: string | null;
+  league: string | null;
 }
 
 export function filterEvents(
   rows: KalshiEventRow[],
+  league: string,
   tab: Tab,
   nowMs: number,
 ): KalshiEventRow[] {
+  // League equality first: strict !== excludes NULL-league rows. The SQL
+  // .eq("league", ...) already applies this server-side (the indexed
+  // predicate); repeating it here keeps the rule pinned in the pure,
+  // DB-free test seam.
+  const inLeague = rows.filter((r) => r.league === league);
   // NULL start/status means no ESPN match yet: no start time to render, so
   // the row is excluded from both tabs.
-  const started = rows.filter((r) => r.espn_start_ts !== null && r.espn_status !== null);
+  const started = inLeague.filter((r) => r.espn_start_ts !== null && r.espn_status !== null);
   if (tab === "active") {
     return started
       .filter((r) => r.espn_status !== FINAL_STATUS)
@@ -58,6 +62,34 @@ export function filterEvents(
         Date.parse(r.espn_start_ts!) >= nowMs - FINISHED_WINDOW_MS,
     )
     .sort((a, b) => Date.parse(b.espn_start_ts!) - Date.parse(a.espn_start_ts!));
+}
+
+export interface PublicEventRow {
+  event_ticker: string;
+  title: string;
+  away_team: string;
+  home_team: string;
+  espn_start_ts: string | null;
+  espn_status: string | null;
+  espn_end_ts: string | null;
+  url: string | null;
+}
+
+// The response contract predates the league column: league is selected for
+// filtering but never serialized. This is the single place the public shape
+// is defined, so a column added to the select list cannot leak into the
+// payload.
+export function toPublicRow(row: KalshiEventRow): PublicEventRow {
+  return {
+    event_ticker: row.event_ticker,
+    title: row.title,
+    away_team: row.away_team,
+    home_team: row.home_team,
+    espn_start_ts: row.espn_start_ts,
+    espn_status: row.espn_status,
+    espn_end_ts: row.espn_end_ts,
+    url: row.url,
+  };
 }
 
 export function corsHeaders(req: Request): Record<string, string> {
@@ -100,8 +132,7 @@ export async function handler(req: Request): Promise<Response> {
   const params = new URL(req.url).searchParams;
   const league = params.get("league") ?? "";
   const tab = params.get("tab") ?? "";
-  const prefix = SERIES_PREFIX[league];
-  if (!prefix || !TABS.has(tab as Tab)) {
+  if (!LEAGUES.has(league) || !TABS.has(tab as Tab)) {
     return json(
       { error: "invalid params: league must be NBA|NFL, tab must be active|finished" },
       400,
@@ -127,12 +158,13 @@ export async function handler(req: Request): Promise<Response> {
   const supabase = createClient(supabaseUrl, anonKey);
   const { data, error } = await supabase
     .from("kalshi_events")
-    .select("event_ticker, title, away_team, home_team, espn_start_ts, espn_status, espn_end_ts, url")
-    .like("event_ticker", `${prefix}%`);
+    .select("event_ticker, title, away_team, home_team, espn_start_ts, espn_status, espn_end_ts, url, league")
+    .eq("league", league);
   if (error) {
     console.error(`kalshi_events query failed: ${error.message}`);
     return json({ error: "failed to load kalshi events" }, 500, req);
   }
 
-  return json(filterEvents((data ?? []) as KalshiEventRow[], tab as Tab, Date.now()), 200, req);
+  const events = filterEvents((data ?? []) as KalshiEventRow[], league, tab as Tab, Date.now());
+  return json(events.map(toPublicRow), 200, req);
 }

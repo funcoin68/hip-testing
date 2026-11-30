@@ -35,7 +35,13 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
-from kalshi_testing.nba_scanner import NFL, NFL_SERIES_TICKER, SERIES_TICKER, _parse_ticker_suffix
+from kalshi_testing.nba_scanner import (
+    NFL,
+    NFL_SERIES_TICKER,
+    SERIES_TICKER,
+    _parse_ticker_suffix,
+    classify_league,
+)
 
 if TYPE_CHECKING:
     from kalshi_testing.nba_scanner import EventRecord, MarketRecord
@@ -59,6 +65,7 @@ _EVENT_FIELDS = (
     "espn_time_remaining",
     "espn_home_score",
     "espn_away_score",
+    "league",
 )
 # Latest-state live columns: ordinary compared fields while the game is
 # live, frozen (stored value wins) once espn_end_ts is set.
@@ -294,6 +301,11 @@ def upsert_event(conn, record: EventRecord) -> int:
     win before the comparison too — the scan that first observes the final
     status is the one that writes the final period/clock/score, and no
     later scan changes them.
+
+    ``league`` is derived from the immutable ``event_ticker``
+    (``classify_league``) and rides along as an ordinary compared field: a
+    pre-migration row whose stored league is still NULL gets it written on
+    the next re-ingest; a matching league keeps the scan a noop.
     """
     new = {
         "event_ticker": record.event_ticker,
@@ -308,11 +320,12 @@ def upsert_event(conn, record: EventRecord) -> int:
         "espn_time_remaining": record.espn_time_remaining,
         "espn_home_score": record.espn_home_score,
         "espn_away_score": record.espn_away_score,
+        "league": classify_league(record.event_ticker),
     }
     row = conn.execute(
         "select id, event_ticker, title, url, espn_start_ts, away_team, home_team, "
         "espn_status, espn_end_ts, espn_period, espn_time_remaining, espn_home_score, "
-        "espn_away_score from kalshi_events where event_ticker = %s",
+        "espn_away_score, league from kalshi_events where event_ticker = %s",
         (record.event_ticker,),
     ).fetchone()
     existing = None if row is None else dict(zip(_EVENT_FIELDS, row[1:], strict=True))
@@ -328,8 +341,8 @@ def upsert_event(conn, record: EventRecord) -> int:
             "insert into kalshi_events "
             "(event_ticker, title, url, espn_start_ts, away_team, home_team, "
             "espn_status, espn_end_ts, espn_period, espn_time_remaining, "
-            "espn_home_score, espn_away_score) "
-            "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning id",
+            "espn_home_score, espn_away_score, league) "
+            "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning id",
             tuple(new[name] for name in _EVENT_FIELDS),
         ).fetchone()
         return inserted[0]
@@ -338,7 +351,7 @@ def upsert_event(conn, record: EventRecord) -> int:
             "update kalshi_events set title = %s, url = %s, espn_start_ts = %s, "
             "away_team = %s, home_team = %s, espn_status = %s, espn_end_ts = %s, "
             "espn_period = %s, espn_time_remaining = %s, espn_home_score = %s, "
-            "espn_away_score = %s where event_ticker = %s",
+            "espn_away_score = %s, league = %s where event_ticker = %s",
             (
                 new["title"],
                 new["url"],
@@ -351,6 +364,7 @@ def upsert_event(conn, record: EventRecord) -> int:
                 new["espn_time_remaining"],
                 new["espn_home_score"],
                 new["espn_away_score"],
+                new["league"],
                 record.event_ticker,
             ),
         )

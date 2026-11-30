@@ -1745,3 +1745,25 @@ def test_winning_side_returns_none_until_settled(market: dict) -> None:
     """AC: no settlement yet -> None (keep polling); a bare result field on an
     unsettled market is never trusted."""
     assert nba_scanner.winning_side_from_result(market) is None
+
+
+# --- classify_league: the league column's classifier (HIP-63) ---
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "expected"),
+    [
+        ("KXNBAGAME-26NOV30BOSMIA", "NBA"),
+        ("KXNFLGAME-26NOV30CARTB", "NFL"),
+        ("KXMLBGAME-26NOV30NYYBOS", None),  # unknown series
+        ("KXNBAGAME", None),  # bare series, no dash: matches neither
+        ("KXNBAGAMEX-26NOV30BOSMIA", None),  # longer prefix is not the series
+    ],
+)
+def test_classify_league_matches_the_series_prefix_rule(
+    event_ticker: str, expected: str | None
+) -> None:
+    """AC: league is derived from the event ticker exactly as the old
+    ``LIKE 'KXNBAGAME-%'`` / ``LIKE 'KXNFLGAME-%'`` rule did — a dash after
+    the series is required, anything else is NULL."""
+    assert nba_scanner.classify_league(event_ticker) == expected
