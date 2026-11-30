@@ -55,6 +55,18 @@ _EVENT_FIELDS = (
     "home_team",
     "espn_status",
     "espn_end_ts",
+    "espn_period",
+    "espn_time_remaining",
+    "espn_home_score",
+    "espn_away_score",
+)
+# Latest-state live columns: ordinary compared fields while the game is
+# live, frozen (stored value wins) once espn_end_ts is set.
+_LIVE_STATE_FIELDS = (
+    "espn_period",
+    "espn_time_remaining",
+    "espn_home_score",
+    "espn_away_score",
 )
 _MARKET_FIELDS = ("event_id", "market_ticker", "title", "close_time")
 
@@ -274,6 +286,14 @@ def upsert_event(conn, record: EventRecord) -> int:
     scans never overwrite it (the stored value wins before the comparison,
     so an already-final event re-scanned unchanged is a noop); an event not
     yet completed stores NULL — never a sentinel.
+
+    The live-state columns (``espn_period``/``espn_time_remaining``/
+    ``espn_home_score``/``espn_away_score``) are latest-state while the game
+    is live: each scan with changed values overwrites them. Once the stored
+    row's ``espn_end_ts`` is non-null (game over), the stored live values
+    win before the comparison too — the scan that first observes the final
+    status is the one that writes the final period/clock/score, and no
+    later scan changes them.
     """
     new = {
         "event_ticker": record.event_ticker,
@@ -284,31 +304,41 @@ def upsert_event(conn, record: EventRecord) -> int:
         "home_team": record.home_team,
         "espn_status": record.espn_status,
         "espn_end_ts": _iso_to_datetime(record.espn_end_ts),
+        "espn_period": record.espn_period,
+        "espn_time_remaining": record.espn_time_remaining,
+        "espn_home_score": record.espn_home_score,
+        "espn_away_score": record.espn_away_score,
     }
     row = conn.execute(
         "select id, event_ticker, title, url, espn_start_ts, away_team, home_team, "
-        "espn_status, espn_end_ts from kalshi_events where event_ticker = %s",
+        "espn_status, espn_end_ts, espn_period, espn_time_remaining, espn_home_score, "
+        "espn_away_score from kalshi_events where event_ticker = %s",
         (record.event_ticker,),
     ).fetchone()
     existing = None if row is None else dict(zip(_EVENT_FIELDS, row[1:], strict=True))
     if existing is not None and existing["espn_end_ts"] is not None:
-        # First-seen-completed: a stored end time is never overwritten.
+        # First-seen-completed: a stored end time — and the live state frozen
+        # with it — is never overwritten.
         new["espn_end_ts"] = existing["espn_end_ts"]
+        for name in _LIVE_STATE_FIELDS:
+            new[name] = existing[name]
     action = plan_upsert(existing, new)
     if action == "insert":
         inserted = conn.execute(
             "insert into kalshi_events "
             "(event_ticker, title, url, espn_start_ts, away_team, home_team, "
-            "espn_status, espn_end_ts) "
-            "values (%s, %s, %s, %s, %s, %s, %s, %s) returning id",
+            "espn_status, espn_end_ts, espn_period, espn_time_remaining, "
+            "espn_home_score, espn_away_score) "
+            "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning id",
             tuple(new[name] for name in _EVENT_FIELDS),
         ).fetchone()
         return inserted[0]
     if action == "update":
         conn.execute(
             "update kalshi_events set title = %s, url = %s, espn_start_ts = %s, "
-            "away_team = %s, home_team = %s, espn_status = %s, espn_end_ts = %s "
-            "where event_ticker = %s",
+            "away_team = %s, home_team = %s, espn_status = %s, espn_end_ts = %s, "
+            "espn_period = %s, espn_time_remaining = %s, espn_home_score = %s, "
+            "espn_away_score = %s where event_ticker = %s",
             (
                 new["title"],
                 new["url"],
@@ -317,6 +347,10 @@ def upsert_event(conn, record: EventRecord) -> int:
                 new["home_team"],
                 new["espn_status"],
                 new["espn_end_ts"],
+                new["espn_period"],
+                new["espn_time_remaining"],
+                new["espn_home_score"],
+                new["espn_away_score"],
                 record.event_ticker,
             ),
         )

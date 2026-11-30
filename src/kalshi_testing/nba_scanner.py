@@ -61,6 +61,9 @@ MAX_RETRIES = 3
 ESPN_REQUEST_DELAY = 0.4
 # One ET scoreboard request per day, today through today+5 inclusive.
 ESPN_LOOKAHEAD_DAYS = 6
+# ESPN status name for a game that has not started; live game state is
+# attached only once the status moves past it.
+_STATUS_SCHEDULED = "STATUS_SCHEDULED"
 
 _EASTERN = ZoneInfo("America/New_York")
 
@@ -185,6 +188,12 @@ class EventRecord:
     ``espn_end_ts`` is ``None`` for a not-yet-completed game. The
     first-seen-completed rule (a stored end is never overwritten) is applied
     at persistence, where the stored row is read.
+
+    ``espn_period``/``espn_time_remaining``/``espn_home_score``/
+    ``espn_away_score`` are the matched game's live state (period, display
+    clock, and home/away score), attached only once the game is past
+    ``STATUS_SCHEDULED`` — a pre-game or unmatched event keeps them ``None``,
+    and a field ESPN omits is ``None`` rather than fabricated.
     """
 
     event_ticker: str
@@ -196,6 +205,10 @@ class EventRecord:
     markets: tuple[MarketRecord, ...]
     espn_status: str | None = None
     espn_end_ts: str | None = None
+    espn_period: int | None = None
+    espn_time_remaining: str | None = None
+    espn_home_score: int | None = None
+    espn_away_score: int | None = None
 
 
 @dataclass(frozen=True)
@@ -205,12 +218,23 @@ class EspnGame:
     completed (``status.type.completed``), and the explicit end timestamp
     (``status.type.endTime``) when the payload carries one — current
     scoreboard payloads are not known to, so this is in practice ``None``
-    and the first-seen-completed fallback applies."""
+    and the first-seen-completed fallback applies.
+
+    ``period`` (``status.period``), ``clock`` (``status.displayClock``,
+    stored verbatim), and ``home_score``/``away_score`` (the competitors'
+    ``score`` keyed by the sibling ``homeAway``) are the live game state —
+    the same field names for NBA and NFL (verified against live scoreboard
+    payloads, 2026-11-30). Any of them is ``None`` when the payload omits
+    the field; an absent field is never fabricated."""
 
     start_ts: str
     status: str
     completed: bool
     end_ts: str | None
+    period: int | None
+    clock: str | None
+    home_score: int | None
+    away_score: int | None
 
 
 class EventMarketsError(RuntimeError):
@@ -560,20 +584,75 @@ def _espn_game(entry) -> tuple[date, frozenset[str], EspnGame]:
     if len(pair) != 2 or not all(isinstance(abbr, str) and abbr for abbr in pair):
         raise EspnFetchError("ESPN scoreboard returned a game with an unparseable matchup")
     try:
-        status_type = entry["status"]["type"]
+        status_block = entry["status"]
+        status_type = status_block["type"]
         status = status_type["name"]
         completed = status_type["completed"]
     except (KeyError, TypeError) as exc:
         raise EspnFetchError("ESPN scoreboard returned a game with an unparseable status") from exc
     if not isinstance(status, str) or not status or not isinstance(completed, bool):
         raise EspnFetchError("ESPN scoreboard returned a game with an unparseable status")
+    home_score, away_score = _espn_scores(competitors)
     game = EspnGame(
         start_ts=start.isoformat(),
         status=status,
         completed=completed,
         end_ts=_espn_end_ts(status_type),
+        period=_espn_period(status_block),
+        clock=_espn_clock(status_block),
+        home_score=home_score,
+        away_score=away_score,
     )
     return start.astimezone(_EASTERN).date(), pair, game
+
+
+def _espn_period(status_block: dict) -> int | None:
+    """The game's current period (``status.period``), or ``None`` when the
+    payload omits it — absence is never fabricated into a value. A
+    present-but-wrong-typed value raises ``EspnFetchError`` like every other
+    field."""
+    period = status_block.get("period")
+    if period is None:
+        return None
+    if isinstance(period, bool) or not isinstance(period, int):
+        raise EspnFetchError("ESPN scoreboard returned a game with an unparseable period")
+    return period
+
+
+def _espn_clock(status_block: dict) -> str | None:
+    """The game's time remaining (``status.displayClock``) verbatim, or
+    ``None`` when the payload omits it. A present-but-wrong-typed value
+    raises ``EspnFetchError`` like every other field."""
+    clock = status_block.get("displayClock")
+    if clock is None:
+        return None
+    if not isinstance(clock, str):
+        raise EspnFetchError("ESPN scoreboard returned a game with an unparseable clock")
+    return clock
+
+
+def _espn_scores(competitors: list) -> tuple[int | None, int | None]:
+    """(home, away) scores from the competitors' ``score`` fields, keyed by
+    the sibling ``homeAway``; a side whose score the payload omits is
+    ``None`` — never fabricated. A present score with an unknown side or a
+    non-numeric value raises ``EspnFetchError`` like every other field."""
+    scores: dict[str, int] = {}
+    for competitor in competitors:
+        raw_score = competitor.get("score")
+        if raw_score is None:
+            continue
+        side = competitor.get("homeAway")
+        if side not in ("home", "away"):
+            raise EspnFetchError("ESPN scoreboard returned a game with an unparseable score")
+        if isinstance(raw_score, bool) or not isinstance(raw_score, (str, int)):
+            raise EspnFetchError("ESPN scoreboard returned a game with an unparseable score")
+        try:
+            scores[side] = int(raw_score)
+        except ValueError as exc:
+            raise EspnFetchError(
+                "ESPN scoreboard returned a game with an unparseable score"
+            ) from exc
+    return scores.get("home"), scores.get("away")
 
 
 def _espn_end_ts(status_type: dict) -> str | None:
@@ -636,8 +715,11 @@ def _attach_espn_game_info(
     naming every qualifying event and never raises. Returns the records with
     ``espn_start_ts``/``espn_status`` set and the end-time candidate
     (``espn_end_ts``: the explicit ESPN end when present, else the scan time
-    when the game is completed, else ``None``) where a game matched; no
-    outcome of this pass changes which events or markets were discovered.
+    when the game is completed, else ``None``) where a game matched; a game
+    past ``STATUS_SCHEDULED`` also attaches its live state (period, display
+    clock, home/away score), while a scheduled or unmatched event keeps the
+    live-state fields ``None``. No outcome of this pass changes which events
+    or markets were discovered.
     """
     if not records:
         return records
@@ -677,12 +759,26 @@ def _attach_espn_game_info(
                 f"(status {game.status})",
                 file=sys.stderr,
             )
+            # Live state attaches only once the game is past pre-game; a
+            # scheduled game leaves the fields None so pre-game rows stay
+            # NULL by construction.
+            live_state = (
+                {}
+                if game.status == _STATUS_SCHEDULED
+                else {
+                    "espn_period": game.period,
+                    "espn_time_remaining": game.clock,
+                    "espn_home_score": game.home_score,
+                    "espn_away_score": game.away_score,
+                }
+            )
             enriched.append(
                 replace(
                     record,
                     espn_start_ts=game.start_ts,
                     espn_status=game.status,
                     espn_end_ts=end_ts,
+                    **live_state,
                 )
             )
     return enriched
