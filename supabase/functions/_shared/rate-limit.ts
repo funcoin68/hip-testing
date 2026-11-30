@@ -12,8 +12,6 @@
 // in each function's index.ts, so existing handler tests keep passing.
 
 export interface RateLimiterOptions {
-  limit?: number; // max non-OPTIONS requests per window (default 4)
-  windowMs?: number; // window length in ms (default 1000)
   now?: () => number; // injectable clock for deterministic tests
 }
 
@@ -24,13 +22,16 @@ interface Bucket {
   count: number;
 }
 
-// Above this many distinct IPs, each check evicts expired buckets so the map
-// cannot grow without bound under many distinct client IPs.
+// The ticket's limit: 4 non-OPTIONS requests per 1-second window per IP.
+const LIMIT = 4;
+const WINDOW_MS = 1000;
+
+// Above this many distinct IPs, each request first sweeps expired buckets and
+// then hard-caps the map by evicting the oldest entries, so the map cannot
+// grow without bound under a flood of distinct client IPs.
 const MAX_BUCKETS = 1000;
 
 export function createRateLimiter(options: RateLimiterOptions = {}) {
-  const limit = options.limit ?? 4;
-  const windowMs = options.windowMs ?? 1000;
   const now = options.now ?? (() => Date.now());
   const buckets = new Map<string, Bucket>();
 
@@ -45,24 +46,43 @@ export function createRateLimiter(options: RateLimiterOptions = {}) {
         return await handler(req);
       }
 
-      // Supabase's edge runtime sets x-forwarded-for; the first entry is the
-      // client. A missing header falls into a shared "unknown" bucket — fail
-      // toward limiting, not toward bypass.
-      const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() ||
-        "unknown";
+      // Supabase's edge gateway appends the real client IP to
+      // x-forwarded-for, so the LAST entry is the platform-attested one. The
+      // leftmost entry is client-supplied — keying on it would let an
+      // attacker rotate spoofed values and bypass the limit entirely. If the
+      // gateway overwrites the header instead, first and last are identical,
+      // so rightmost is safe under both semantics. A missing header falls
+      // into a shared "unknown" bucket — fail toward limiting, not bypass.
+      const ip = (req.headers.get("x-forwarded-for") ?? "").split(",").pop()
+        ?.trim() || "unknown";
       const t = now();
 
+      // Bound memory before touching buckets: sweep expired entries, then
+      // hard-cap by evicting the oldest (Map preserves insertion order) so
+      // the map stays <= MAX_BUCKETS even inside a single window. Runs on
+      // every request, including ones about to be 429'd.
+      if (buckets.size >= MAX_BUCKETS) {
+        for (const [key, b] of buckets) {
+          if (t - b.windowStart >= WINDOW_MS) buckets.delete(key);
+        }
+        while (buckets.size >= MAX_BUCKETS) {
+          const oldest = buckets.keys().next().value;
+          if (oldest === undefined) break;
+          buckets.delete(oldest);
+        }
+      }
+
       let bucket = buckets.get(ip);
-      if (!bucket || t - bucket.windowStart >= windowMs) {
+      if (!bucket || t - bucket.windowStart >= WINDOW_MS) {
         bucket = { windowStart: t, count: 0 };
         buckets.set(ip, bucket);
       }
       bucket.count += 1;
 
-      if (bucket.count > limit) {
+      if (bucket.count > LIMIT) {
         const retryAfterSeconds = Math.max(
           1,
-          Math.ceil((bucket.windowStart + windowMs - t) / 1000),
+          Math.ceil((bucket.windowStart + WINDOW_MS - t) / 1000),
         );
         // 429s on browser-facing endpoints carry the same fail-closed ACAO
         // logic as normal responses, so the web app sees a readable 429
@@ -75,12 +95,6 @@ export function createRateLimiter(options: RateLimiterOptions = {}) {
             ...(extra?.corsHeaders?.(req) ?? {}),
           },
         });
-      }
-
-      if (buckets.size > MAX_BUCKETS) {
-        for (const [key, b] of buckets) {
-          if (t - b.windowStart >= windowMs) buckets.delete(key);
-        }
       }
 
       return await handler(req);

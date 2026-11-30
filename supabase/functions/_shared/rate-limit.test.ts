@@ -134,6 +134,25 @@ Deno.test("a missing x-forwarded-for falls into a shared limited bucket (no bypa
   }
 });
 
+Deno.test("rotating spoofed leftmost x-forwarded-for entries cannot bypass the limit", async () => {
+  const rateLimit = createRateLimiter();
+  const wrapped = rateLimit(okHandler());
+  // The gateway-appended client IP is the RIGHTMOST entry; a client can
+  // prepend arbitrary values, and those must not land in fresh buckets.
+  for (let i = 0; i < 4; i++) {
+    const res = await wrapped(get(`10.0.0.${i}, 203.0.113.7`));
+    if (res.status !== 200) {
+      throw new Error(`request ${i + 1} under the limit got ${res.status}, expected 200`);
+    }
+  }
+  const res = await wrapped(get("10.0.0.99, 203.0.113.7"));
+  if (res.status !== 429) {
+    throw new Error(
+      `expected 429 on the 5th request despite a fresh spoofed leftmost entry, got ${res.status}`,
+    );
+  }
+});
+
 Deno.test("429 responses carry the endpoint's CORS headers when provided", async () => {
   const rateLimit = createRateLimiter();
   const wrapped = rateLimit(okHandler(), {
