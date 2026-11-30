@@ -12,10 +12,12 @@ exponential backoff capped at ``RETRY_MAX_WAIT``; exhausting retries on one
 event's markets fetch skips that event (logged, scan continues), while any
 other HTTP error fails fast.
 
-After discovery, a log-only enrichment pass fetches the league's public ESPN
+After discovery, an enrichment pass fetches the league's public ESPN
 scoreboard and logs each qualifying Kalshi event's scheduled start time next
 to its ticker (or a warning when no ESPN game matches, or when the ESPN fetch
-fails). The enrichment never changes which markets are ingested.
+fails). The enrichment also attaches the game's ESPN status and end time to
+the event record for persistence; it never changes which markets are
+ingested.
 """
 
 from __future__ import annotations
@@ -174,6 +176,15 @@ class EventRecord:
     follow the ``<YYMMM><DD><AWAY><HOME>`` convention — such an event is
     still discovered (and subscribed) but skipped for persistence, which
     requires NOT NULL teams.
+
+    ``espn_status`` is the matched ESPN game's status name verbatim (e.g.
+    ``STATUS_SCHEDULED``/``STATUS_IN_PROGRESS``/``STATUS_FINAL``) and
+    ``espn_end_ts`` the candidate end time (the explicit ESPN end when the
+    payload carries one, else the scan time when ESPN reports the game
+    completed); both are ``None`` when no ESPN game matched, and
+    ``espn_end_ts`` is ``None`` for a not-yet-completed game. The
+    first-seen-completed rule (a stored end is never overwritten) is applied
+    at persistence, where the stored row is read.
     """
 
     event_ticker: str
@@ -183,6 +194,23 @@ class EventRecord:
     away_team: str | None
     home_team: str | None
     markets: tuple[MarketRecord, ...]
+    espn_status: str | None = None
+    espn_end_ts: str | None = None
+
+
+@dataclass(frozen=True)
+class EspnGame:
+    """One ESPN scoreboard game: the scheduled start (ISO 8601), the status
+    name verbatim (``status.type.name``), whether ESPN reports the game
+    completed (``status.type.completed``), and the explicit end timestamp
+    (``status.type.endTime``) when the payload carries one — current
+    scoreboard payloads are not known to, so this is in practice ``None``
+    and the first-seen-completed fallback applies."""
+
+    start_ts: str
+    status: str
+    completed: bool
+    end_ts: str | None
 
 
 class EventMarketsError(RuntimeError):
@@ -506,10 +534,11 @@ def _fetch_espn_scoreboard(date_str: str, scoreboard_url: str) -> dict:
         raise EspnFetchError("ESPN scoreboard returned malformed JSON") from exc
 
 
-def _espn_game(entry) -> tuple[date, frozenset[str], str]:
+def _espn_game(entry) -> tuple[date, frozenset[str], EspnGame]:
     """Validate one ESPN scoreboard entry, returning its (ET date,
-    team-abbreviation pair, ISO 8601 start time). Missing or wrong-typed
-    fields raise ``EspnFetchError`` — the single error seam."""
+    team-abbreviation pair, parsed game). Missing or wrong-typed fields —
+    start time, matchup, or the status block — raise ``EspnFetchError``, the
+    single error seam."""
     if not isinstance(entry, dict):
         raise EspnFetchError("ESPN scoreboard returned a malformed event entry")
     raw_start = entry.get("date")
@@ -530,26 +559,61 @@ def _espn_game(entry) -> tuple[date, frozenset[str], str]:
         raise EspnFetchError("ESPN scoreboard returned a game with an unparseable matchup") from exc
     if len(pair) != 2 or not all(isinstance(abbr, str) and abbr for abbr in pair):
         raise EspnFetchError("ESPN scoreboard returned a game with an unparseable matchup")
-    return start.astimezone(_EASTERN).date(), pair, start.isoformat()
+    try:
+        status_type = entry["status"]["type"]
+        status = status_type["name"]
+        completed = status_type["completed"]
+    except (KeyError, TypeError) as exc:
+        raise EspnFetchError("ESPN scoreboard returned a game with an unparseable status") from exc
+    if not isinstance(status, str) or not status or not isinstance(completed, bool):
+        raise EspnFetchError("ESPN scoreboard returned a game with an unparseable status")
+    game = EspnGame(
+        start_ts=start.isoformat(),
+        status=status,
+        completed=completed,
+        end_ts=_espn_end_ts(status_type),
+    )
+    return start.astimezone(_EASTERN).date(), pair, game
 
 
-def fetch_espn_tipoffs(
+def _espn_end_ts(status_type: dict) -> str | None:
+    """The game's explicit end timestamp (``status.type.endTime``) normalized
+    to ISO 8601, or ``None`` when the payload carries none — the common case.
+    A present-but-malformed value raises ``EspnFetchError`` like every other
+    field; it is never silently dropped."""
+    raw_end = status_type.get("endTime")
+    if raw_end is None:
+        return None
+    if not isinstance(raw_end, str):
+        raise EspnFetchError("ESPN scoreboard returned a game with an unparseable end time")
+    try:
+        end = datetime.fromisoformat(raw_end)
+    except ValueError as exc:
+        raise EspnFetchError(
+            f"ESPN scoreboard returned an unparseable end time {raw_end!r}"
+        ) from exc
+    if end.tzinfo is None:
+        raise EspnFetchError(f"ESPN scoreboard returned a timezone-naive end time {raw_end!r}")
+    return end.isoformat()
+
+
+def fetch_espn_games(
     now: datetime, league: LeagueConfig = NBA
-) -> dict[tuple[date, frozenset[str]], str]:
+) -> dict[tuple[date, frozenset[str]], EspnGame]:
     """Map each of the league's ESPN games' (ET date, team pair) to its
-    scheduled start.
+    parsed ``EspnGame``.
 
     One unsigned GET per ET day from today through today+5 inclusive
     (6 requests — a single ``dates=YYYYMMDD`` per request, never
     comma-joined), 10s timeout, no retries, with ``ESPN_REQUEST_DELAY``
     seconds of pacing between requests; the per-date results are merged.
     Keys are ``(et_date, frozenset({away_abbr, home_abbr}))`` —
-    order-insensitive and date-constrained; values are ISO 8601 start times.
-    Any one date failing — HTTP error, timeout, connection error, malformed
-    JSON, or a missing/wrong-typed field — raises ``EspnFetchError``.
+    order-insensitive and date-constrained. Any one date failing — HTTP
+    error, timeout, connection error, malformed JSON, or a
+    missing/wrong-typed field — raises ``EspnFetchError``.
     """
     start_local = now.astimezone(_EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
-    tipoffs: dict[tuple[date, frozenset[str]], str] = {}
+    games: dict[tuple[date, frozenset[str]], EspnGame] = {}
     for i in range(ESPN_LOOKAHEAD_DAYS):
         date_str = (start_local + timedelta(days=i)).strftime("%Y%m%d")
         payload = _fetch_espn_scoreboard(date_str, league.espn_scoreboard_url)
@@ -557,26 +621,28 @@ def fetch_espn_tipoffs(
         if not isinstance(entries, list):
             raise EspnFetchError("ESPN scoreboard returned a malformed payload")
         for entry in entries:
-            et_date, pair, start = _espn_game(entry)
-            tipoffs[(et_date, pair)] = start
+            et_date, pair, game = _espn_game(entry)
+            games[(et_date, pair)] = game
         time.sleep(ESPN_REQUEST_DELAY)
-    return tipoffs
+    return games
 
 
-def _attach_espn_start_times(
+def _attach_espn_game_info(
     records: list[EventRecord], now: datetime, league: LeagueConfig = NBA
 ) -> list[EventRecord]:
-    """Log-only ESPN enrichment: for each qualifying Kalshi event (scan
-    order), log the matched ESPN scheduled start next to its ticker, or a
+    """ESPN enrichment: for each qualifying Kalshi event (scan order), log
+    the matched ESPN scheduled start and status next to its ticker, or a
     warning when no ESPN game matches. An ESPN fetch failure logs one warning
     naming every qualifying event and never raises. Returns the records with
-    ``espn_start_ts`` set where a game matched; no outcome of this pass
-    changes which events or markets were discovered.
+    ``espn_start_ts``/``espn_status`` set and the end-time candidate
+    (``espn_end_ts``: the explicit ESPN end when present, else the scan time
+    when the game is completed, else ``None``) where a game matched; no
+    outcome of this pass changes which events or markets were discovered.
     """
     if not records:
         return records
     try:
-        tipoffs = fetch_espn_tipoffs(now, league)
+        games = fetch_espn_games(now, league)
     except EspnFetchError as exc:
         tickers = ", ".join(record.event_ticker for record in records)
         print(
@@ -595,16 +661,30 @@ def _attach_espn_start_times(
             )
             enriched.append(record)
             continue
-        start = tipoffs.get(matchup)
-        if start is None:
+        game = games.get(matchup)
+        if game is None:
             print(
                 f"warning: no matching ESPN game for Kalshi event {record.event_ticker}",
                 file=sys.stderr,
             )
             enriched.append(record)
         else:
-            print(f"{record.event_ticker}: ESPN scheduled start {start}", file=sys.stderr)
-            enriched.append(replace(record, espn_start_ts=start))
+            end_ts = game.end_ts
+            if end_ts is None and game.completed:
+                end_ts = now.isoformat()
+            print(
+                f"{record.event_ticker}: ESPN scheduled start {game.start_ts} "
+                f"(status {game.status})",
+                file=sys.stderr,
+            )
+            enriched.append(
+                replace(
+                    record,
+                    espn_start_ts=game.start_ts,
+                    espn_status=game.status,
+                    espn_end_ts=end_ts,
+                )
+            )
     return enriched
 
 
@@ -652,9 +732,10 @@ def discover_events(
     summary at the end. A 429 exhausting retries on the series-level events
     fetch still fails the whole scan via ``EventMarketsError``.
 
-    After the scan, a log-only pass enriches each qualifying event with its
-    ESPN scheduled start time (see ``_attach_espn_start_times``); it never
-    changes which events were discovered.
+    After the scan, an enrichment pass attaches each qualifying event's ESPN
+    scheduled start time, status, and end-time candidate (see
+    ``_attach_espn_game_info``); it never changes which events were
+    discovered.
     """
     records: list[EventRecord] = []
     skipped: list[str] = []
@@ -697,7 +778,7 @@ def discover_events(
             f"retries, {len(records)} resolved",
             file=sys.stderr,
         )
-    return _attach_espn_start_times(records, now, league)
+    return _attach_espn_game_info(records, now, league)
 
 
 def markets_by_event(records: list[EventRecord]) -> dict[str, list[str]]:
