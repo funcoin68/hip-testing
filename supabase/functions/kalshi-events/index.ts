@@ -1,8 +1,9 @@
 // /kalshi-events — return kalshi_events rows for the web app's NBA/NFL
 // league tabs (HIP-60): ?league=NBA|NFL&tab=active|finished. League is the
-// event_ticker series prefix; active = espn_status is not STATUS_FINAL,
-// finished = STATUS_FINAL with a scheduled start (espn_start_ts) inside the
-// trailing 48 hours. See handler.ts for the filtering rule.
+// indexed kalshi_events.league column (HIP-63), matched by equality;
+// active = espn_status is not STATUS_FINAL, finished = STATUS_FINAL with a
+// scheduled start (espn_start_ts) inside the trailing 48 hours. See
+// handler.ts for the filtering rule.
 //
 // Auth: the gateway's verify_jwt = true (supabase/config.toml) requires the
 // project anon key as the Bearer token — the same key the browser already

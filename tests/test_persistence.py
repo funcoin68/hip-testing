@@ -81,6 +81,7 @@ class FakeConn:
                     row["espn_time_remaining"],
                     row["espn_home_score"],
                     row["espn_away_score"],
+                    row["league"],
                 )
         elif sql.startswith("insert into kalshi_events"):
             (
@@ -96,6 +97,7 @@ class FakeConn:
                 espn_time_remaining,
                 espn_home_score,
                 espn_away_score,
+                league,
             ) = params
             self.events[ticker] = {
                 "id": self._next_id,
@@ -111,6 +113,7 @@ class FakeConn:
                 "espn_time_remaining": espn_time_remaining,
                 "espn_home_score": espn_home_score,
                 "espn_away_score": espn_away_score,
+                "league": league,
                 "created_at": self.created_at,
             }
             self._next_id += 1
@@ -132,6 +135,7 @@ class FakeConn:
                 espn_time_remaining,
                 espn_home_score,
                 espn_away_score,
+                league,
                 ticker,
             ) = params
             self.events[ticker].update(
@@ -146,6 +150,7 @@ class FakeConn:
                 espn_time_remaining=espn_time_remaining,
                 espn_home_score=espn_home_score,
                 espn_away_score=espn_away_score,
+                league=league,
             )
         elif sql.startswith("select id, event_id, market_ticker"):
             row = self.markets.get(params[0])
@@ -683,6 +688,50 @@ def test_scheduled_event_inserts_null_live_state() -> None:
     assert row["espn_time_remaining"] is None
     assert row["espn_home_score"] is None
     assert row["espn_away_score"] is None
+
+
+# --- league column (HIP-63) ---
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "expected"),
+    [
+        ("KXNBAGAME-26NOV24BOSMIA", "NBA"),
+        ("KXNFLGAME-26NOV30CARTB", "NFL"),
+        ("KXMLBGAME-26NOV30NYYBOS", None),  # unknown series: NULL, never guessed
+    ],
+)
+def test_league_is_written_on_insert(event_ticker: str, expected: str | None) -> None:
+    """AC: every insert carries the classifier's league; an unmatched ticker
+    stores NULL rather than a guessed value."""
+    conn = FakeConn()
+    persistence.upsert_event(conn, _event_record(event_ticker=event_ticker))
+    assert conn.events[event_ticker]["league"] == expected
+
+
+def test_pre_migration_row_with_null_league_is_updated_on_reingest() -> None:
+    """AC (backstop to the SQL backfill): a stored row whose league is still
+    NULL gets it written on the next re-ingest — an update, never a noop."""
+    conn = FakeConn()
+    event_id = persistence.upsert_event(conn, _event_record())
+    conn.events["KXNBAGAME-26NOV24BOSMIA"]["league"] = None  # pre-migration row
+    conn.statements.clear()
+    again_id = persistence.upsert_event(conn, _event_record())
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert again_id == event_id
+    assert row["league"] == "NBA"
+    assert len(conn.writes("kalshi_events")) == 1  # exactly this update
+
+
+def test_matching_league_keeps_reingest_a_noop() -> None:
+    """A row whose stored league already matches is untouched: no UPDATE is
+    issued, so updated_at never bumps."""
+    conn = FakeConn()
+    persistence.upsert_event(conn, _event_record())
+    assert conn.events["KXNBAGAME-26NOV24BOSMIA"]["league"] == "NBA"
+    conn.statements.clear()
+    persistence.upsert_event(conn, _event_record())
+    assert conn.writes("kalshi_events") == []
 
 
 # --- backfill row selection (HIP-55) ---

@@ -1,12 +1,12 @@
 // Behavioral tests for the /kalshi-events edge function: method handling,
 // fail-closed CORS, query-param validation, and the pure filterEvents rule
-// (active = not STATUS_FINAL; finished = STATUS_FINAL with a scheduled start
-// inside the trailing 48h). Imports the handler from handler.ts (not
-// index.ts) so no server is started.
+// (league equality; active = not STATUS_FINAL; finished = STATUS_FINAL with
+// a scheduled start inside the trailing 48h). Imports the handler from
+// handler.ts (not index.ts) so no server is started.
 // Run with: deno test --allow-env supabase/functions/kalshi-events/
 // (--allow-env: the tests set/unset KALSHI_EVENTS_ALLOWED_ORIGINS per case.)
 
-import { filterEvents, handler, type KalshiEventRow } from "./handler.ts";
+import { filterEvents, handler, type KalshiEventRow, toPublicRow } from "./handler.ts";
 
 const ORIGIN = "https://www.oddsbuddy.us";
 const NOW = Date.parse("2026-11-30T20:00:00Z");
@@ -22,6 +22,7 @@ function row(overrides: Partial<KalshiEventRow>): KalshiEventRow {
     espn_status: "STATUS_SCHEDULED",
     espn_end_ts: null,
     url: "https://kalshi.com/markets/kxnbagame/kxnbagame-26nov30bosmia",
+    league: "NBA",
     ...overrides,
   };
 }
@@ -45,7 +46,7 @@ Deno.test("filterEvents: active keeps scheduled and in-progress, drops final", (
     row({ event_ticker: "C", espn_status: "STATUS_FINAL" }),
     row({ event_ticker: "D", espn_status: "STATUS_POSTPONED" }),
   ];
-  const out = filterEvents(rows, "active", NOW);
+  const out = filterEvents(rows, "NBA", "active", NOW);
   const tickers = out.map((r) => r.event_ticker);
   if (tickers.join(",") !== "A,B,D") {
     throw new Error(`expected active [A,B,D], got [${tickers.join(",")}]`);
@@ -58,7 +59,7 @@ Deno.test("filterEvents: active drops rows with NULL espn_status or NULL espn_st
     row({ event_ticker: "NOSTART", espn_start_ts: null }),
     row({ event_ticker: "OK" }),
   ];
-  const out = filterEvents(rows, "active", NOW);
+  const out = filterEvents(rows, "NBA", "active", NOW);
   if (out.length !== 1 || out[0].event_ticker !== "OK") {
     throw new Error(`expected only OK, got ${JSON.stringify(out.map((r) => r.event_ticker))}`);
   }
@@ -70,7 +71,7 @@ Deno.test("filterEvents: active sorts ascending by scheduled start", () => {
     row({ event_ticker: "SOON", espn_start_ts: new Date(NOW + 1 * HOUR).toISOString() }),
     row({ event_ticker: "LIVE", espn_status: "STATUS_IN_PROGRESS", espn_start_ts: new Date(NOW - HOUR).toISOString() }),
   ];
-  const tickers = filterEvents(rows, "active", NOW).map((r) => r.event_ticker);
+  const tickers = filterEvents(rows, "NBA", "active", NOW).map((r) => r.event_ticker);
   if (tickers.join(",") !== "LIVE,SOON,LATE") {
     throw new Error(`expected ascending [LIVE,SOON,LATE], got [${tickers.join(",")}]`);
   }
@@ -107,7 +108,7 @@ Deno.test("filterEvents: finished keeps finals inside 48h, drops finals outside"
     // final with NULL start -> excluded
     row({ event_ticker: "NOSTART", espn_status: "STATUS_FINAL", espn_start_ts: null }),
   ];
-  const out = filterEvents(rows, "finished", NOW);
+  const out = filterEvents(rows, "NBA", "finished", NOW);
   const tickers = out.map((r) => r.event_ticker);
   if (tickers.join(",") !== "IN,EDGE") {
     throw new Error(`expected finished [IN,EDGE], got [${tickers.join(",")}]`);
@@ -119,9 +120,70 @@ Deno.test("filterEvents: finished sorts descending by scheduled start", () => {
     row({ event_ticker: "OLD", espn_status: "STATUS_FINAL", espn_start_ts: new Date(NOW - 30 * HOUR).toISOString() }),
     row({ event_ticker: "NEW", espn_status: "STATUS_FINAL", espn_start_ts: new Date(NOW - 5 * HOUR).toISOString() }),
   ];
-  const tickers = filterEvents(rows, "finished", NOW).map((r) => r.event_ticker);
+  const tickers = filterEvents(rows, "NBA", "finished", NOW).map((r) => r.event_ticker);
   if (tickers.join(",") !== "NEW,OLD") {
     throw new Error(`expected descending [NEW,OLD], got [${tickers.join(",")}]`);
+  }
+});
+
+/* ================= filterEvents: league equality (HIP-63) ================= */
+
+Deno.test("filterEvents: NBA tab excludes NFL-league and NULL-league rows", () => {
+  const rows = [
+    row({ event_ticker: "NBA-ROW", league: "NBA" }),
+    row({ event_ticker: "NFL-ROW", league: "NFL" }),
+    row({ event_ticker: "NULL-ROW", league: null }),
+  ];
+  const tickers = filterEvents(rows, "NBA", "active", NOW).map((r) => r.event_ticker);
+  if (tickers.join(",") !== "NBA-ROW") {
+    throw new Error(`expected only NBA-ROW, got [${tickers.join(",")}]`);
+  }
+});
+
+Deno.test("filterEvents: NFL tab excludes NBA-league and NULL-league rows", () => {
+  const rows = [
+    row({ event_ticker: "NBA-ROW", league: "NBA" }),
+    row({ event_ticker: "NFL-ROW", league: "NFL" }),
+    row({ event_ticker: "NULL-ROW", league: null }),
+  ];
+  const tickers = filterEvents(rows, "NFL", "active", NOW).map((r) => r.event_ticker);
+  if (tickers.join(",") !== "NFL-ROW") {
+    throw new Error(`expected only NFL-ROW, got [${tickers.join(",")}]`);
+  }
+});
+
+Deno.test("filterEvents: finished tab also excludes other-league and NULL-league rows", () => {
+  const finalRow = (ticker: string, league: string | null) =>
+    row({
+      event_ticker: ticker,
+      league,
+      espn_status: "STATUS_FINAL",
+      espn_start_ts: new Date(NOW - 5 * HOUR).toISOString(),
+    });
+  const rows = [finalRow("NBA-FINAL", "NBA"), finalRow("NFL-FINAL", "NFL"), finalRow("NULL-FINAL", null)];
+  const tickers = filterEvents(rows, "NFL", "finished", NOW).map((r) => r.event_ticker);
+  if (tickers.join(",") !== "NFL-FINAL") {
+    throw new Error(`expected only NFL-FINAL, got [${tickers.join(",")}]`);
+  }
+});
+
+/* ================= toPublicRow: response contract unchanged ================= */
+
+Deno.test("toPublicRow emits exactly the pre-change public field set (no league)", () => {
+  const out = toPublicRow(row({ league: "NBA" }));
+  const keys = Object.keys(out).sort();
+  const expected = [
+    "away_team",
+    "espn_end_ts",
+    "espn_start_ts",
+    "espn_status",
+    "event_ticker",
+    "home_team",
+    "title",
+    "url",
+  ];
+  if (keys.join(",") !== expected.join(",")) {
+    throw new Error(`expected public fields [${expected.join(",")}], got [${keys.join(",")}]`);
   }
 });
 

@@ -156,6 +156,24 @@ NFL = LeagueConfig(
 )
 
 
+def classify_league(event_ticker: str) -> str | None:
+    """The ``kalshi_events.league`` value for one event ticker: "NBA" for the
+    NBA game series, "NFL" for the NFL game series, ``None`` otherwise.
+
+    ``startswith("<series>-")`` is the exact Python equivalent of the edge
+    function's old ``LIKE 'KXNBAGAME-%'`` / ``LIKE 'KXNFLGAME-%'`` rule — a
+    dash after the series is required, so a bare series ticker or a longer
+    prefix matches neither. The migration backfill
+    (``20261130000400_kalshi_events_league.sql``) replicates this rule in
+    SQL; the two must stay in lockstep.
+    """
+    if event_ticker.startswith(SERIES_TICKER + "-"):
+        return NBA.name
+    if event_ticker.startswith(NFL_SERIES_TICKER + "-"):
+        return NFL.name
+    return None
+
+
 @dataclass(frozen=True)
 class MarketRecord:
     """One discovered Kalshi market, as persisted to ``kalshi_markets``."""
