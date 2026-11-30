@@ -799,7 +799,17 @@ export default function App() {
         setUser({ ...data.user, ...SESSION_DEFAULTS, timezone: clientTimezone() });
         const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
         const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-        if (!data.accessToken || !supabaseUrl || !anonKey) return;
+        if (!data.accessToken || !supabaseUrl || !anonKey) {
+          // Without this the /me persistence path is silently dead in
+          // production when the Vercel env is misconfigured — say so.
+          const missing = [
+            !data.accessToken && "accessToken from /api/me",
+            !supabaseUrl && "NEXT_PUBLIC_SUPABASE_URL",
+            !anonKey && "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+          ].filter(Boolean);
+          console.warn(`skipping /me persistence — missing: ${missing.join(", ")}`);
+          return;
+        }
         // Persist the user + login session server-side (HIP-51). The gateway
         // wants a project JWT in Authorization; the app-minted access token
         // goes in x-user-token and is what the function actually verifies.
@@ -809,7 +819,13 @@ export default function App() {
             'x-user-token': data.accessToken,
           },
         })
-          .then((r) => (r.ok ? r.json() : null))
+          .then((r) => {
+            if (!r.ok) {
+              console.error(`/me edge function returned ${r.status} — user/session not persisted`);
+              return null;
+            }
+            return r.json();
+          })
           .then((profile) => {
             if (profile) {
               setUser((prev) =>
@@ -825,7 +841,9 @@ export default function App() {
             }
           });
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.error("session bootstrap failed (sign-in state and/or /me persistence)", err);
+      });
   }, []);
 
   const games = useMemo(() => (mounted ? getGames() : []), [mounted]);

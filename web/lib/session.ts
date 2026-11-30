@@ -8,8 +8,10 @@
 // in /auth/callback. This module mints and verifies that token with Web
 // Crypto only, so it works in both the Node and Edge runtimes (same
 // constraint as middleware.ts). HMAC via crypto.subtle; verification is
-// timing-safe. The /me edge function re-implements this verification in Deno
-// against the same SESSION_SECRET (the portability contract, HIP-51).
+// timing-safe. The /me edge function ports this verification to Deno
+// (supabase/functions/me/token.ts) against the same SESSION_SECRET — the
+// payload shape and expiry rule below are a shared contract, so any change
+// here must be mirrored there (its token.test.ts is the executable check).
 
 export interface SessionUser {
   sub: string; // Google subject id — stable user identity
@@ -18,6 +20,11 @@ export interface SessionUser {
   avatarUrl: string;
   sid: string; // per-login session id — new on each completed sign-in
   exp: number; // epoch seconds
+  // Token boundary: "session" = httpOnly cookie credential, "web-access" =
+  // short-lived browser token accepted by the /me edge function. Optional
+  // because cookies minted before the typ claim existed carry none — the
+  // edge function requires typ === "web-access", so those are still safe.
+  typ?: "session" | "web-access";
 }
 
 export const SESSION_COOKIE = "ws_session";
@@ -103,7 +110,8 @@ export async function verifySession(token: string, secret: string): Promise<Sess
     typeof user.sid !== "string" ||
     user.sid.length === 0 ||
     typeof user.exp !== "number" ||
-    user.exp * 1000 < Date.now()
+    user.exp * 1000 < Date.now() ||
+    (user.typ !== undefined && user.typ !== "session" && user.typ !== "web-access")
   ) {
     return null;
   }
@@ -112,10 +120,18 @@ export async function verifySession(token: string, secret: string): Promise<Sess
 
 // Mint a session token from a verified Google identity; verified by
 // verifySession above with the same SESSION_SECRET. ttlS defaults to the
-// cookie session lifetime; /api/me passes a short TTL for the browser-facing
-// access token it hands to the /me edge function.
+// cookie session lifetime; /api/me passes a short TTL plus
+// typ: "web-access" for the browser-facing access token it hands to the /me
+// edge function (cookie sessions keep the default typ: "session").
 export async function mintSession(
-  identity: { sub: string; email: string; name: string; avatarUrl: string; sid: string },
+  identity: {
+    sub: string;
+    email: string;
+    name: string;
+    avatarUrl: string;
+    sid: string;
+    typ?: "session" | "web-access";
+  },
   secret: string,
   ttlS: number = SESSION_TTL_S,
 ): Promise<string> {
@@ -126,6 +142,7 @@ export async function mintSession(
     avatarUrl: identity.avatarUrl,
     sid: identity.sid,
     exp: Math.floor(Date.now() / 1000) + ttlS,
+    typ: identity.typ ?? "session",
   };
   const payloadB64 = base64urlEncode(enc.encode(JSON.stringify(payload)));
   return `${payloadB64}.${await hmacSign(payloadB64, secret)}`;
