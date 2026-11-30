@@ -27,7 +27,8 @@ a{color:inherit;text-decoration:none}
 .ws-ticker{flex:none;height:36px;overflow:hidden;border-left:1px solid var(--border);
   -webkit-mask-image:linear-gradient(to right,transparent,#000 4%,#000 96%,transparent);
   mask-image:linear-gradient(to right,transparent,#000 4%,#000 96%,transparent)}
-.ws-ticker-track{display:flex;width:max-content;animation:ws-tick 48s linear infinite}
+.ws-ticker-track{display:flex;width:max-content}
+.ws-ticker-track.ws-ticker-scroll{animation:ws-tick 48s linear infinite}
 .ws-ticker:hover .ws-ticker-track{animation-play-state:paused}
 .ws-ticker-item{margin:0 20px;white-space:nowrap;font-family:var(--mono);font-size:11px;letter-spacing:.02em;color:var(--muted);line-height:34px}
 .ws-ticker-item b{color:var(--live);font-weight:400;margin-right:8px}

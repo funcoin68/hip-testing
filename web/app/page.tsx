@@ -7,7 +7,7 @@
 // which mints the session cookie (httpOnly), read via /api/me and cleared via
 // /api/logout.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   fetchRecentWhaleTrades,
@@ -483,6 +483,24 @@ function WhaleChart({ game }: { game: Game }) {
 
 function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
   const now = Date.now();
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [scrolls, setScrolls] = useState(false);
+  // Start the marquee only once real content exists and overflows the row, so
+  // the percentage keyframe resolves against the true track width — no stale
+  // zero-width resolution and no hover needed to kick the animation.
+  useEffect(() => {
+    const measure = () => {
+      const track = trackRef.current;
+      setScrolls(
+        trades.length > 0 &&
+          !!track?.parentElement &&
+          track.offsetWidth > track.parentElement.clientWidth,
+      );
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [trades]);
   // Live feed (HIP-57): at most 8 yes-normalized whale trades, newest first;
   // the track is duplicated so the marquee loops seamlessly.
   const row = (t: WhaleFeedItem, i: number) => (
@@ -496,7 +514,7 @@ function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
   );
   return (
     <div className="ws-ticker" aria-label="Live whale trade feed">
-      <div className="ws-ticker-track">
+      <div ref={trackRef} className={`ws-ticker-track${scrolls ? ' ws-ticker-scroll' : ''}`}>
         {trades.map(row)}
         {trades.map((t, i) => row(t, i + 1000))}
       </div>
