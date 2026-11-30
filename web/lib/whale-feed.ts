@@ -4,7 +4,7 @@
 // the edge function) emit the same yes-normalized payload shape, so the
 // ticker and modal never re-normalize.
 
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 export interface WhaleFeedItem {
   id: number;
@@ -34,15 +34,34 @@ export async function fetchRecentWhaleTrades(
   return (await res.json()) as WhaleFeedItem[];
 }
 
+// One module-scoped client for the app's lifetime (HIP-58): the old code
+// built a fresh client per visibility toggle and called
+// realtime.disconnect() in the unsubscribe, which closes the underlying
+// WebSocket immediately — and closing a CONNECTING socket is exactly what
+// makes the browser log "WebSocket is closed before the connection is
+// established" (e.g. a quick hidden -> visible toggle while the handshake
+// is in flight). supabase-js owns the socket lifecycle; we only ever add
+// and remove channels on this shared client.
+let sharedClient: SupabaseClient | null = null;
+
+function feedClient(supabaseUrl: string, anonKey: string): SupabaseClient {
+  if (!sharedClient) {
+    sharedClient = createClient(supabaseUrl, anonKey);
+  }
+  return sharedClient;
+}
+
 // Subscribe to the "whale-trades" Realtime broadcast channel; onTrade fires
 // for every published whale trade. Returns an unsubscribe that removes the
-// channel and closes the socket.
+// channel; the shared socket stays open (supabase-js manages it), so no
+// scroller updates or modals happen in the background but nothing ever
+// closes a mid-handshake WebSocket.
 export function subscribeWhaleTrades(
   supabaseUrl: string,
   anonKey: string,
   onTrade: (trade: WhaleFeedItem) => void,
 ): () => void {
-  const client = createClient(supabaseUrl, anonKey);
+  const client = feedClient(supabaseUrl, anonKey);
   const channel = client
     .channel("whale-trades")
     .on("broadcast", { event: "whale_trade" }, (message) => {
@@ -51,6 +70,5 @@ export function subscribeWhaleTrades(
     .subscribe();
   return () => {
     void client.removeChannel(channel);
-    client.realtime.disconnect();
   };
 }
