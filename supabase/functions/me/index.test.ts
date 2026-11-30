@@ -78,3 +78,67 @@ Deno.test("preflight with ME_ALLOWED_ORIGINS unset fails closed (no ACAO)", asyn
     else Deno.env.set("ME_ALLOWED_ORIGINS", previous);
   }
 });
+
+Deno.test("GET with SESSION_SECRET unset returns 500 and logs the missing var name", async () => {
+  const envKeys = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SESSION_SECRET"];
+  const previous = envKeys.map((k) => [k, Deno.env.get(k)] as const);
+  Deno.env.set("SUPABASE_URL", "https://example.supabase.co");
+  Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
+  Deno.env.delete("SESSION_SECRET");
+
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  try {
+    const res = await handler(
+      new Request("https://example.supabase.co/functions/v1/me", {
+        headers: { "x-user-token": "some-token" },
+      }),
+    );
+    if (res.status !== 500) {
+      throw new Error(`expected 500, got ${res.status}`);
+    }
+    const body = await res.json();
+    if (body.error !== "server misconfigured") {
+      throw new Error(`expected "server misconfigured" body, got ${JSON.stringify(body)}`);
+    }
+    const line = logged.find((l) => l.includes("missing required env var"));
+    if (!line || !line.includes("SESSION_SECRET")) {
+      throw new Error(
+        `expected a log line naming SESSION_SECRET, got ${JSON.stringify(logged)}`,
+      );
+    }
+  } finally {
+    console.error = originalError;
+    for (const [key, value] of previous) {
+      if (value === undefined) Deno.env.delete(key);
+      else Deno.env.set(key, value);
+    }
+  }
+});
+
+Deno.test("unsupported method returns 405 with Allow header", async () => {
+  const res = await handler(
+    new Request("https://example.supabase.co/functions/v1/me", {
+      method: "POST",
+      headers: { "x-user-token": "some-token" },
+    }),
+  );
+  if (res.status !== 405) {
+    throw new Error(`expected 405 for POST, got ${res.status}`);
+  }
+  if (res.headers.get("Allow") !== "GET, OPTIONS") {
+    throw new Error(`expected Allow: GET, OPTIONS, got ${res.headers.get("Allow")}`);
+  }
+});
+
+Deno.test("GET with no x-user-token returns 401", async () => {
+  const res = await handler(
+    new Request("https://example.supabase.co/functions/v1/me"),
+  );
+  if (res.status !== 401) {
+    throw new Error(`expected 401 without a token, got ${res.status}`);
+  }
+});
