@@ -40,7 +40,7 @@ interface Game {
 interface User {
   name: string;
   email: string;
-  avatarUrl: string;
+  avatarUrl: string | null;
   plan: string;
   memberSince: string;
   timezone: string;

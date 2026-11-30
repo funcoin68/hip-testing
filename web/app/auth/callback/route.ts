@@ -107,7 +107,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
       sub: info.sub,
       name: info.name ?? info.email,
       email: info.email,
-      avatarUrl: info.picture ?? "",
+      avatarUrl: info.picture ?? null,
       sid: crypto.randomUUID(),
     },
     secret,

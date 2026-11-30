@@ -52,6 +52,14 @@ Deno.test("valid web-access token verifies and returns its claims", async () => 
   }
 });
 
+Deno.test("null avatarUrl (Google omitted picture) verifies", async () => {
+  const token = await mint(claims({ avatarUrl: null }));
+  const out = await verifyUserToken(token, SECRET);
+  if (!out || out.avatarUrl !== null) {
+    throw new Error(`expected avatarUrl null, got ${JSON.stringify(out)}`);
+  }
+});
+
 Deno.test("bad signature is rejected", async () => {
   const payloadB64 = b64url(enc.encode(JSON.stringify(claims())));
   const token = `${payloadB64}.${await sign(payloadB64, "other-secret")}`;

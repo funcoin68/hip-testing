@@ -17,13 +17,15 @@ export interface SessionUser {
   sub: string; // Google subject id — stable user identity
   email: string;
   name: string;
-  avatarUrl: string;
+  avatarUrl: string | null; // null when Google omits the picture claim
   sid: string; // per-login session id — new on each completed sign-in
   exp: number; // epoch seconds
   // Token boundary: "session" = httpOnly cookie credential, "web-access" =
-  // short-lived browser token accepted by the /me edge function. Optional
-  // because cookies minted before the typ claim existed carry none — the
-  // edge function requires typ === "web-access", so those are still safe.
+  // short-lived browser token accepted only by the /me edge function.
+  // Optional because cookies minted before the typ claim existed carry none.
+  // verifySession (the cookie verifier) accepts "session"/undefined only —
+  // a web-access token planted as the cookie is rejected, so the boundary
+  // stays one-way; the edge function requires typ === "web-access".
   typ?: "session" | "web-access";
 }
 
@@ -106,12 +108,12 @@ export async function verifySession(token: string, secret: string): Promise<Sess
     user.sub.length === 0 ||
     typeof user.email !== "string" ||
     typeof user.name !== "string" ||
-    typeof user.avatarUrl !== "string" ||
+    !(typeof user.avatarUrl === "string" || user.avatarUrl === null) ||
     typeof user.sid !== "string" ||
     user.sid.length === 0 ||
     typeof user.exp !== "number" ||
     user.exp * 1000 < Date.now() ||
-    (user.typ !== undefined && user.typ !== "session" && user.typ !== "web-access")
+    (user.typ !== undefined && user.typ !== "session")
   ) {
     return null;
   }
@@ -128,7 +130,7 @@ export async function mintSession(
     sub: string;
     email: string;
     name: string;
-    avatarUrl: string;
+    avatarUrl: string | null;
     sid: string;
     typ?: "session" | "web-access";
   },

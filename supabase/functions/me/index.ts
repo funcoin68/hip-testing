@@ -16,19 +16,21 @@
 // write nothing.
 //
 // CORS: the browser calls this cross-origin from the app domain, so responses
-// carry an Access-Control-Allow-Origin header. Set ME_ALLOWED_ORIGINS
-// (comma-separated) to restrict which origins may call this function; when
-// unset it falls back to "*" — bearer-header auth makes that non-CSRF-able,
-// but it lets any origin replay a captured x-user-token, so set the allowlist
-// in every real deployment.
+// carry an Access-Control-Allow-Origin header. ME_ALLOWED_ORIGINS
+// (comma-separated) lists the origins allowed to call this function. When it
+// is unset the function FAILS CLOSED — no Access-Control-Allow-Origin header
+// is emitted, so browsers block every cross-origin call (bearer-header auth
+// makes the endpoint non-CSRF-able, but a wildcard would let any origin
+// replay a captured x-user-token). The startup warn below makes a missing
+// allowlist visible in the function logs.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { verifyUserToken } from "./token.ts";
 
 if (!Deno.env.get("ME_ALLOWED_ORIGINS")) {
   console.warn(
-    "ME_ALLOWED_ORIGINS unset — /me responds with Access-Control-Allow-Origin: * " +
-      "(any origin may replay a captured x-user-token)",
+    "ME_ALLOWED_ORIGINS unset — /me emits no Access-Control-Allow-Origin, so " +
+      "browsers block every cross-origin call; set it to the app origin(s)",
   );
 }
 
@@ -41,9 +43,9 @@ function corsHeaders(req: Request): Record<string, string> {
   const headers: Record<string, string> = {
     "Access-Control-Allow-Headers": "authorization, x-user-token, content-type",
   };
-  if (allowed.length === 0) {
-    headers["Access-Control-Allow-Origin"] = "*";
-  } else if (allowed.includes(origin)) {
+  // Fail closed: only an explicitly allowlisted origin gets an ACAO header;
+  // an empty allowlist means no cross-origin browser access at all.
+  if (allowed.includes(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
     headers["Vary"] = "Origin";
   }

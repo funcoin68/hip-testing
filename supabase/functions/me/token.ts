@@ -18,7 +18,7 @@ export interface UserTokenClaims {
   sub: string;
   email: string;
   name: string;
-  avatarUrl: string;
+  avatarUrl: string | null; // null when Google omits the picture claim
   sid: string;
   exp: number;
   typ: string;
@@ -81,7 +81,7 @@ export async function verifyUserToken(
     claims.sub.length === 0 ||
     typeof claims.email !== "string" ||
     typeof claims.name !== "string" ||
-    typeof claims.avatarUrl !== "string" ||
+    !(typeof claims.avatarUrl === "string" || claims.avatarUrl === null) ||
     typeof claims.sid !== "string" ||
     claims.sid.length === 0 ||
     typeof claims.exp !== "number" ||
