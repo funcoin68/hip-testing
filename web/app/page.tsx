@@ -795,9 +795,35 @@ export default function App() {
     fetch('/api/me')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data?.user) {
-          setUser({ ...data.user, ...SESSION_DEFAULTS, timezone: clientTimezone() });
-        }
+        if (!data?.user) return; // no session -> signed out, no /me call
+        setUser({ ...data.user, ...SESSION_DEFAULTS, timezone: clientTimezone() });
+        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+        if (!data.accessToken || !supabaseUrl || !anonKey) return;
+        // Persist the user + login session server-side (HIP-51). The gateway
+        // wants a project JWT in Authorization; the app-minted access token
+        // goes in x-user-token and is what the function actually verifies.
+        return fetch(`${supabaseUrl}/functions/v1/me`, {
+          headers: {
+            Authorization: `Bearer ${anonKey}`,
+            'x-user-token': data.accessToken,
+          },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((profile) => {
+            if (profile) {
+              setUser((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      name: profile.full_name ?? prev.name,
+                      email: profile.email ?? prev.email,
+                      avatarUrl: profile.avatar_url ?? prev.avatarUrl,
+                    }
+                  : prev,
+              );
+            }
+          });
       })
       .catch(() => {});
   }, []);

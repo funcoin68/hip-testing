@@ -96,12 +96,19 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
   if (!info.email) {
     return errorPage(502, "Google token validation failed", "id_token carries no email claim.");
   }
+  if (!info.sub) {
+    return errorPage(502, "Google token validation failed", "id_token carries no sub claim.");
+  }
 
+  // One sid per completed sign-in: reloads reuse the cookie's sid, so /me
+  // bumps last_seen_at instead of inserting a new user_sessions row.
   const token = await mintSession(
     {
+      sub: info.sub,
       name: info.name ?? info.email,
       email: info.email,
       avatarUrl: info.picture ?? "",
+      sid: crypto.randomUUID(),
     },
     secret,
   );

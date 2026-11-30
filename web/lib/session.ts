@@ -3,16 +3,20 @@
 // The web app itself runs the Google OAuth flow (HIP-49): /auth/google starts
 // it, /auth/callback exchanges the code and mints
 //   base64url(payloadJson).base64url(HMAC-SHA256(payloadJson, SESSION_SECRET))
-// with payload = { name, email, avatarUrl, exp } (format unchanged from the
-// HIP-48 edge function). This module mints and verifies that token with Web
+// with payload = { sub, email, name, avatarUrl, sid, exp } — sub is the
+// Google subject id (stable user identity), sid a per-login session id minted
+// in /auth/callback. This module mints and verifies that token with Web
 // Crypto only, so it works in both the Node and Edge runtimes (same
 // constraint as middleware.ts). HMAC via crypto.subtle; verification is
-// timing-safe.
+// timing-safe. The /me edge function re-implements this verification in Deno
+// against the same SESSION_SECRET (the portability contract, HIP-51).
 
 export interface SessionUser {
-  name: string;
+  sub: string; // Google subject id — stable user identity
   email: string;
+  name: string;
   avatarUrl: string;
+  sid: string; // per-login session id — new on each completed sign-in
   exp: number; // epoch seconds
 }
 
@@ -91,9 +95,13 @@ export async function verifySession(token: string, secret: string): Promise<Sess
   const user = parsed as Partial<SessionUser>;
   if (
     !user ||
-    typeof user.name !== "string" ||
+    typeof user.sub !== "string" ||
+    user.sub.length === 0 ||
     typeof user.email !== "string" ||
+    typeof user.name !== "string" ||
     typeof user.avatarUrl !== "string" ||
+    typeof user.sid !== "string" ||
+    user.sid.length === 0 ||
     typeof user.exp !== "number" ||
     user.exp * 1000 < Date.now()
   ) {
@@ -103,16 +111,21 @@ export async function verifySession(token: string, secret: string): Promise<Sess
 }
 
 // Mint a session token from a verified Google identity; verified by
-// verifySession above with the same SESSION_SECRET.
+// verifySession above with the same SESSION_SECRET. ttlS defaults to the
+// cookie session lifetime; /api/me passes a short TTL for the browser-facing
+// access token it hands to the /me edge function.
 export async function mintSession(
-  identity: { name: string; email: string; avatarUrl: string },
+  identity: { sub: string; email: string; name: string; avatarUrl: string; sid: string },
   secret: string,
+  ttlS: number = SESSION_TTL_S,
 ): Promise<string> {
   const payload: SessionUser = {
-    name: identity.name,
+    sub: identity.sub,
     email: identity.email,
+    name: identity.name,
     avatarUrl: identity.avatarUrl,
-    exp: Math.floor(Date.now() / 1000) + SESSION_TTL_S,
+    sid: identity.sid,
+    exp: Math.floor(Date.now() / 1000) + ttlS,
   };
   const payloadB64 = base64urlEncode(enc.encode(JSON.stringify(payload)));
   return `${payloadB64}.${await hmacSign(payloadB64, secret)}`;
