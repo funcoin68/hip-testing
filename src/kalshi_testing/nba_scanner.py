@@ -695,13 +695,13 @@ def _espn_end_ts(status_type: dict) -> str | None:
 
 
 def fetch_espn_games(
-    now: datetime, league: LeagueConfig = NBA
+    now: datetime, league: LeagueConfig = NBA, days: int = ESPN_LOOKAHEAD_DAYS
 ) -> dict[tuple[date, frozenset[str]], EspnGame]:
     """Map each of the league's ESPN games' (ET date, team pair) to its
     parsed ``EspnGame``.
 
-    One unsigned GET per ET day from today through today+5 inclusive
-    (6 requests — a single ``dates=YYYYMMDD`` per request, never
+    One unsigned GET per ET day from today through today+days-1 inclusive
+    (``days`` requests — a single ``dates=YYYYMMDD`` per request, never
     comma-joined), 10s timeout, no retries, with ``ESPN_REQUEST_DELAY``
     seconds of pacing between requests; the per-date results are merged.
     Keys are ``(et_date, frozenset({away_abbr, home_abbr}))`` —
@@ -711,7 +711,7 @@ def fetch_espn_games(
     """
     start_local = now.astimezone(_EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
     games: dict[tuple[date, frozenset[str]], EspnGame] = {}
-    for i in range(ESPN_LOOKAHEAD_DAYS):
+    for i in range(days):
         date_str = (start_local + timedelta(days=i)).strftime("%Y%m%d")
         payload = _fetch_espn_scoreboard(date_str, league.espn_scoreboard_url)
         entries = payload.get("events") if isinstance(payload, dict) else None
