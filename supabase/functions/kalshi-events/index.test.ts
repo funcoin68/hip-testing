@@ -27,6 +27,8 @@ function row(overrides: Partial<KalshiEventRow>): KalshiEventRow {
     espn_time_remaining: null,
     espn_home_score: null,
     espn_away_score: null,
+    whale_home_volume: 0,
+    whale_away_volume: 0,
     ...overrides,
   };
 }
@@ -189,6 +191,8 @@ Deno.test("toPublicRow emits exactly the public field set (no league)", () => {
     "home_team",
     "title",
     "url",
+    "whale_away_volume",
+    "whale_home_volume",
   ];
   if (keys.join(",") !== expected.join(",")) {
     throw new Error(`expected public fields [${expected.join(",")}], got [${keys.join(",")}]`);
@@ -233,6 +237,29 @@ Deno.test("toPublicRow keeps null live state as JSON null, never dropped or stri
   }
   if (!serialized.includes('"espn_period":null')) {
     throw new Error(`expected explicit null in JSON, got ${serialized}`);
+  }
+});
+
+Deno.test("toPublicRow passes stored whale volumes through verbatim (HIP-75)", () => {
+  // The stored columns are served as-is: the edge function never aggregates
+  // over whale_trades at request time.
+  const out = toPublicRow(row({ whale_home_volume: 12500.5, whale_away_volume: 300.25 }));
+  if (out.whale_home_volume !== 12500.5) {
+    throw new Error(`expected whale_home_volume 12500.5, got ${out.whale_home_volume}`);
+  }
+  if (out.whale_away_volume !== 300.25) {
+    throw new Error(`expected whale_away_volume 300.25, got ${out.whale_away_volume}`);
+  }
+  // A never-backfilled row (column defaults) serves 0 / 0, not null/undefined.
+  const zeroed = toPublicRow(row({}));
+  if (zeroed.whale_home_volume !== 0 || zeroed.whale_away_volume !== 0) {
+    throw new Error(
+      `expected default 0/0 volumes, got ${zeroed.whale_home_volume}/${zeroed.whale_away_volume}`,
+    );
+  }
+  const serialized = JSON.stringify(zeroed);
+  if (!serialized.includes('"whale_home_volume":0')) {
+    throw new Error(`expected explicit 0 in JSON, got ${serialized}`);
   }
 });
 

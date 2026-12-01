@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from test_persistence import FakeConn
+from test_persistence import FakeConn, _event_record
 
 import kalshi_testing  # noqa: F401  (ensures the original module object is restorable)
 from kalshi_testing import server
@@ -920,8 +920,12 @@ def _run_with_trades(
     _stub_market_seams(monkeypatch, {"KXE-1": [market_ticker]}, ws)
     monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
     # HIP-46: whale inserts resolve kalshi_market_id from kalshi_markets, so
-    # the replayed trades' market must exist there.
-    conn.markets[market_ticker] = {"id": 1, "market_ticker": market_ticker}
+    # the replayed trades' market must exist there. HIP-75: the insert also
+    # bumps the parent event's whale volume aggregate, so the market's event
+    # row must exist as well.
+    event_ticker, _, _ = market_ticker.rpartition("-")
+    event_id = server.persistence.upsert_event(conn, _event_record(event_ticker=event_ticker))
+    conn.markets[market_ticker] = {"id": 1, "event_id": event_id, "market_ticker": market_ticker}
     _interrupt_first_reconnect(monkeypatch)
 
 
@@ -1160,7 +1164,7 @@ def test_persisted_whale_trade_is_broadcast_yes_normalized_with_its_row_id(
     assert rc == 0
     assert len(conn.whale_trades) == 1
     (broadcast,) = conn.broadcasts
-    assert broadcast["id"] == 1  # the inserted whale_trades row id
+    assert broadcast["id"] == 2  # the inserted whale_trades row id (1 = the seeded event)
     assert broadcast["market_ticker"] == PARSEABLE_TICKER
     assert broadcast["away"] == "CAR"
     assert broadcast["home"] == "TB"

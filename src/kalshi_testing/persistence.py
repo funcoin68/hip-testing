@@ -494,6 +494,15 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
     not persisted. ``price_dollars`` is the side-matched price from
     ``side_price_dollars``; a missing trade field raises ``KeyError`` before
     any write, so no partial row is ever inserted.
+
+    After the insert, the parent event's HIP-75 whale volume aggregate is
+    bumped on the same connection (so the caller's commit covers the trade
+    row and the aggregate in one transaction): ``normalize_whale_trade``
+    picks the side — taker YES adds to that outcome's total, taker NO flips
+    to the complement — and ``count_fp * price_dollars`` (Decimal, never the
+    float ``notional_dollars``) is added to that event column at the raw
+    taker-side price. A ticker that fails normalization still keeps its
+    inserted row; only the aggregate is skipped, with a stderr warning.
     """
     # Touch every trade field up front: a missing field raises KeyError
     # before any statement runs, preserving the no-partial-row guarantee.
@@ -504,7 +513,7 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
     is_block_trade = bool(trade["is_block_trade"])
     ts_ms = int(trade["ts_ms"])
     market = conn.execute(
-        "select id from kalshi_markets where market_ticker = %s",
+        "select id, event_id from kalshi_markets where market_ticker = %s",
         (market_ticker,),
     ).fetchone()
     if market is None:
@@ -529,4 +538,22 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
             ts_ms,
         ),
     ).fetchone()
+    try:
+        normalized = normalize_whale_trade(trade, price_dollars)
+    except ValueError as exc:
+        print(
+            f"whale volume aggregate skipped for market {market_ticker}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return inserted[0]
+    # The two column names are the fixed outcomes of this conditional, never
+    # caller input, so the f-string cannot interpolate anything else.
+    column = (
+        "whale_home_volume" if normalized["outcome"] == normalized["home"] else "whale_away_volume"
+    )
+    conn.execute(
+        f"update kalshi_events set {column} = {column} + %s where id = %s",
+        (count_fp * price_dollars, market[1]),
+    )
     return inserted[0]

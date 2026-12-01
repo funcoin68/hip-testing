@@ -38,6 +38,8 @@ export interface KalshiEventRow {
   espn_time_remaining: string | null;
   espn_home_score: number | null;
   espn_away_score: number | null;
+  whale_home_volume: number;
+  whale_away_volume: number;
 }
 
 export function filterEvents(
@@ -81,6 +83,8 @@ export interface PublicEventRow {
   espn_time_remaining: string | null;
   espn_home_score: number | null;
   espn_away_score: number | null;
+  whale_home_volume: number;
+  whale_away_volume: number;
 }
 
 // The response contract predates the league column: league is selected for
@@ -101,6 +105,8 @@ export function toPublicRow(row: KalshiEventRow): PublicEventRow {
     espn_time_remaining: row.espn_time_remaining,
     espn_home_score: row.espn_home_score,
     espn_away_score: row.espn_away_score,
+    whale_home_volume: row.whale_home_volume,
+    whale_away_volume: row.whale_away_volume,
   };
 }
 
@@ -170,7 +176,7 @@ export async function handler(req: Request): Promise<Response> {
   const supabase = createClient(supabaseUrl, anonKey);
   const { data, error } = await supabase
     .from("kalshi_events")
-    .select("event_ticker, title, away_team, home_team, espn_start_ts, espn_status, espn_end_ts, url, league, espn_period, espn_time_remaining, espn_home_score, espn_away_score")
+    .select("event_ticker, title, away_team, home_team, espn_start_ts, espn_status, espn_end_ts, url, league, espn_period, espn_time_remaining, espn_home_score, espn_away_score, whale_home_volume, whale_away_volume")
     .eq("league", league);
   if (error) {
     console.error(`kalshi_events query failed: ${error.message}`);
