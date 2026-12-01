@@ -296,7 +296,7 @@ a{color:inherit;text-decoration:none}
 .ws-mrow{display:flex;align-items:baseline;gap:8px;font-family:var(--mono);font-size:14px}
 .ws-timeago{font-size:11px;color:var(--muted)}
 .ws-gvol{display:flex;flex-direction:column;gap:4px;justify-content:center;min-width:0}
-@media(max-width:759px){.ws-gvol{display:none}}
+@media(max-width:759px){.ws-gvol{display:flex;grid-column:1 / -1;order:5}}
 .ws-volsplit{display:flex;height:6px;border-radius:99px;background:var(--accent);overflow:hidden}
 .ws-volaway{display:block;height:100%;background:var(--away)}
 .ws-volhome{display:block;height:100%;background:var(--home)}
