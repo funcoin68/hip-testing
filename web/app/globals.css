@@ -234,6 +234,7 @@ a{color:inherit;text-decoration:none}
 /* ---------- header shell ---------- */
 .ws-headerinner{display:flex;align-items:center;gap:16px;width:100%;max-width:1400px;margin:0 auto}
 .ws-logo{color:var(--primary);font-size:18px}
+.ws-brand-logo{height:28px;width:auto;display:block}
 .ws-brand{font-family:var(--mono);font-size:14px;font-weight:700;letter-spacing:.12em}
 .ws-topnav{display:none;gap:2px;margin-left:12px}
 @media(min-width:900px){.ws-topnav{display:flex}}

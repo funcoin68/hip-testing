@@ -1247,7 +1247,7 @@ export default function App() {
       <header className="ws-header">
         <div className="ws-headerinner">
           <button className="ws-brand" onClick={() => setView({ kind: 'home' })}>
-            <span className="ws-logo">◈</span> WHALESONAR
+            <img className="ws-brand-logo" src="/whale-logo.png" alt="" width={28} height={28} /> WHALESONAR
           </button>
           <nav className="ws-topnav">{nav()}</nav>
           <div className="ws-header-right">
