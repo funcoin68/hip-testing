@@ -138,8 +138,10 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
     kalshiUrl:
       row.url ??
       `https://kalshi.com/markets/${league.toLowerCase()}/${row.event_ticker.toLowerCase()}`,
-    whaleHomeVolume: row.whale_home_volume,
-    whaleAwayVolume: row.whale_away_volume,
+    // HIP-80: missing volume coerces to 0 so the card renders "0.00"
+    // instead of crashing fmtVol on a NULL slipping past the typed contract.
+    whaleHomeVolume: row.whale_home_volume ?? 0,
+    whaleAwayVolume: row.whale_away_volume ?? 0,
     trades: generateTrades(row.event_ticker, scheduledStart - 6 * HOUR, scheduledStart, w1),
   };
   if (row.espn_period !== null) game.period = row.espn_period;
@@ -532,9 +534,12 @@ function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
 
 function GameRow({ game, open, onToggle }: { game: Game; open: boolean; onToggle: () => void }) {
   const s = tradeStats(game);
-  // HIP-77: the volume split bar and number render the real per-game whale
-  // volume from the kalshi-events response, not the mocked tape. A game
-  // with zero whale trades is 0/0 — bar sides 0%, number "0.00".
+  // HIP-77: the volume split bar renders the real per-game whale volume
+  // from the kalshi-events response, not the mocked tape. A game with zero
+  // whale trades is 0/0 — bar sides 0%.
+  // HIP-80: the card shows away and home whale volume as two separate
+  // numbers (away left, home right), never a summed total; `tot` below is
+  // used only for the bar's width proportions, never rendered.
   const tot = game.whaleHomeVolume + game.whaleAwayVolume;
   return (
     <div className={`ws-gamerow${open ? ' open' : ''}`}>
@@ -590,7 +595,10 @@ function GameRow({ game, open, onToggle }: { game: Game; open: boolean; onToggle
               style={{ width: `${tot === 0 ? 0 : (game.whaleHomeVolume / tot) * 100}%` }}
             />
           </span>
-          <span className="ws-volnum">{fmtVol(tot)}</span>
+          <span className="ws-volnums">
+            <span className="ws-volnum-away">{fmtVol(game.whaleAwayVolume)}</span>
+            <span className="ws-volnum-home">{fmtVol(game.whaleHomeVolume)}</span>
+          </span>
         </span>
         <span className="ws-gend">
           <a
