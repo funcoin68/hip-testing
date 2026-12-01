@@ -878,8 +878,8 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
 function WhaleAlertDialog({ trade, onClose }: { trade: WhaleFeedItem; onClose: () => void }) {
   const league = leagueFromTicker(trade.market_ticker);
   return (
-    <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Whale trade alert">
-      <div className="ws-dialog">
+    <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Whale trade alert" onClick={onClose}>
+      <div className="ws-dialog" onClick={(e) => e.stopPropagation()}>
         <h3 style={{ margin: '0 0 4px' }}>Whale trade</h3>
         <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
           {league ? `${league}: ` : ''}
