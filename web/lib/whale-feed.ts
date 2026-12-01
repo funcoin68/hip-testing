@@ -81,6 +81,8 @@ export function subscribeWhaleTrades(
   const channel = client
     .channel("whale-trades")
     .on("broadcast", { event: "whale_trade" }, (message) => {
+      // TEMP (HIP-71): raw wire payload dump — grep "[WS-RAW]" to remove.
+      console.log("[WS-RAW] whale_trade", message.payload);
       onTrade(message.payload as WhaleFeedItem);
     })
     .subscribe();
