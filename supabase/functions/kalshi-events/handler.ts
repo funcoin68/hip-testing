@@ -87,6 +87,12 @@ export interface PublicEventRow {
   whale_away_volume: number;
 }
 
+// HIP-77: whale volumes are stored rounded to 2dp; round again here so a
+// row written before the HIP-77 migration still serves at most 2 decimals.
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
 // The response contract predates the league column: league is selected for
 // filtering but never serialized. This is the single place the public shape
 // is defined, so a column added to the select list cannot leak into the
@@ -105,8 +111,8 @@ export function toPublicRow(row: KalshiEventRow): PublicEventRow {
     espn_time_remaining: row.espn_time_remaining,
     espn_home_score: row.espn_home_score,
     espn_away_score: row.espn_away_score,
-    whale_home_volume: row.whale_home_volume,
-    whale_away_volume: row.whale_away_volume,
+    whale_home_volume: round2(row.whale_home_volume),
+    whale_away_volume: round2(row.whale_away_volume),
   };
 }
 

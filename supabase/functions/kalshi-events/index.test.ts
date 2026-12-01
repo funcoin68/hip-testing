@@ -240,12 +240,14 @@ Deno.test("toPublicRow keeps null live state as JSON null, never dropped or stri
   }
 });
 
-Deno.test("toPublicRow passes stored whale volumes through verbatim (HIP-75)", () => {
-  // The stored columns are served as-is: the edge function never aggregates
-  // over whale_trades at request time.
-  const out = toPublicRow(row({ whale_home_volume: 12500.5, whale_away_volume: 300.25 }));
-  if (out.whale_home_volume !== 12500.5) {
-    throw new Error(`expected whale_home_volume 12500.5, got ${out.whale_home_volume}`);
+Deno.test("toPublicRow rounds whale volumes to at most 2 decimals (HIP-77)", () => {
+  // The edge function never aggregates over whale_trades at request time;
+  // it serves the stored columns rounded to 2dp. Post-migration rows are
+  // already 2dp — the rounding covers any row written before the HIP-77
+  // migration ran. 12500.567 -> 12500.57; 300.25 passes through.
+  const out = toPublicRow(row({ whale_home_volume: 12500.567, whale_away_volume: 300.25 }));
+  if (out.whale_home_volume !== 12500.57) {
+    throw new Error(`expected whale_home_volume 12500.57, got ${out.whale_home_volume}`);
   }
   if (out.whale_away_volume !== 300.25) {
     throw new Error(`expected whale_away_volume 300.25, got ${out.whale_away_volume}`);
