@@ -54,5 +54,5 @@ export function middleware(req: NextRequest): NextResponse {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|whale-logo.png).*)"],
+  matcher: ["/((?!_next/static|_next/image|_vercel|favicon.ico|whale-logo.png).*)"],
 };

@@ -87,3 +87,20 @@ Do **not** also enable Vercel's own Deployment Protection / password on this
 project — the app-level middleware already gates everything, and a second
 login layer would break the CI smokes (they would see Vercel's login page
 instead of a 401).
+
+## Web Analytics (human steps)
+
+The app ships with `@vercel/analytics` wired into the root layout
+(`web/app/layout.tsx`), so every page loads Vercel's insights script in
+production. Web Analytics itself is enabled per-project in the Vercel
+dashboard — no env vars or code changes are needed:
+
+1. Vercel dashboard → this project → **Analytics** tab → **Enable Web
+   Analytics**.
+2. Redeploy production (dashboard **Redeploy**, or merge — stage 9b deploys on
+   merge once the VERCEL_* secrets are set).
+3. Verify: open the deployed app, then confirm page-view events appear in the
+   dashboard's **Analytics** tab.
+
+The basic-auth middleware excludes `/_vercel/*` from its matcher, so the
+insights script and beacon are never blocked by the app's 401 gate.
