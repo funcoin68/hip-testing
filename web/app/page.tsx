@@ -215,6 +215,12 @@ const Ic = {
       <path d="M5 2H2v10h3M9 4l3 3-3 3M12 7H5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
+  bell: (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <path d="M7 1.6a3.4 3.4 0 0 0-3.4 3.4c0 2.5-.8 3.5-1.4 4.1h9.6c-.6-.6-1.4-1.6-1.4-4.1A3.4 3.4 0 0 0 7 1.6z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M5.8 11.4a1.2 1.2 0 0 0 2.4 0" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  ),
 };
 
 /* ================= WhaleChart (FR-4, custom SVG) ================= */
@@ -443,8 +449,25 @@ function WhaleChart({ game }: { game: Game }) {
 
 /* ================= Ticker (FR-1.4) ================= */
 
+// One whale-trade row, shared by the ticker marquee and the history drawer
+// (HIP-67) so "formatted identically to the ticker" holds by construction.
+function WhaleFeedRow({ t }: { t: WhaleFeedItem }) {
+  const league = leagueFromTicker(t.market_ticker);
+  return (
+    <div className="ws-tickitem">
+      <span className="ws-dot" style={{ background: t.outcome === t.home ? 'var(--home)' : 'var(--away)' }} />
+      <span>
+        {league ? `${league}: ` : ''}
+        {t.away} @ {t.home}
+      </span>
+      <b className={t.outcome === t.home ? 'ws-c-home' : 'ws-c-away'}>{t.outcome}</b>
+      <span>{fmtFull(Math.round(t.notional_dollars))} @ {fmtPrice(Math.round(t.price * 100))}</span>
+      <span className="ws-timeago">{fmtRel(t.ts_ms, Date.now())}</span>
+    </div>
+  );
+}
+
 function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
-  const now = Date.now();
   const trackRef = useRef<HTMLDivElement>(null);
   const [scrolls, setScrolls] = useState(false);
   // Start the marquee only once real content exists and overflows the row, so
@@ -465,26 +488,11 @@ function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
   }, [trades]);
   // Live feed (HIP-57): at most 8 yes-normalized whale trades, newest first;
   // the track is duplicated so the marquee loops seamlessly.
-  const row = (t: WhaleFeedItem, i: number) => {
-    const league = leagueFromTicker(t.market_ticker);
-    return (
-      <div className="ws-tickitem" key={i}>
-        <span className="ws-dot" style={{ background: t.outcome === t.home ? 'var(--home)' : 'var(--away)' }} />
-        <span>
-          {league ? `${league}: ` : ''}
-          {t.away} @ {t.home}
-        </span>
-        <b className={t.outcome === t.home ? 'ws-c-home' : 'ws-c-away'}>{t.outcome}</b>
-        <span>{fmtFull(Math.round(t.notional_dollars))} @ {fmtPrice(Math.round(t.price * 100))}</span>
-        <span className="ws-timeago">{fmtRel(t.ts_ms, now)}</span>
-      </div>
-    );
-  };
   return (
     <div className="ws-ticker" aria-label="Live whale trade feed">
       <div ref={trackRef} className={`ws-ticker-track${scrolls ? ' ws-ticker-scroll' : ''}`}>
-        {trades.map(row)}
-        {trades.map((t, i) => row(t, i + 1000))}
+        {trades.map((t, i) => <WhaleFeedRow key={i} t={t} />)}
+        {trades.map((t, i) => <WhaleFeedRow key={i + 1000} t={t} />)}
       </div>
     </div>
   );
@@ -876,6 +884,49 @@ function WhaleAlertDialog({ trade, onClose }: { trade: WhaleFeedItem; onClose: (
   );
 }
 
+/* ================= WhaleHistoryDrawer (HIP-67) ================= */
+
+// Session-only whale trade history: slides in from the right over the page
+// content. Pure UI over in-memory state — opening/closing issues no network
+// requests, and a page reload clears the list. Closes only via the X button,
+// a backdrop click, or Escape; it never auto-closes.
+function WhaleHistoryDrawer({ trades, onClose }: { trades: WhaleFeedItem[]; onClose: () => void }) {
+  // Slide in on mount: render off-canvas, then flip to .open on the next
+  // frame so the CSS transform transition runs.
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setOpen(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <>
+      <div className="ws-drawer-backdrop" onClick={onClose} />
+      <aside className={`ws-drawer${open ? ' open' : ''}`} role="dialog" aria-label="Whale trade history">
+        <div className="ws-drawer-head">
+          <span>WHALE HISTORY</span>
+          <button className="ws-x" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
+        {trades.length === 0 ? (
+          <div className="ws-empty">No whale trades observed yet this session.</div>
+        ) : (
+          <div className="ws-drawer-list">
+            {trades.map((t) => <WhaleFeedRow key={t.id} t={t} />)}
+          </div>
+        )}
+      </aside>
+    </>
+  );
+}
+
 /* ================= App shell ================= */
 
 export default function App() {
@@ -885,6 +936,11 @@ export default function App() {
   const [authOpen, setAuthOpen] = useState(false);
   const [liveTrades, setLiveTrades] = useState<WhaleFeedItem[]>([]);
   const [alertTrade, setAlertTrade] = useState<WhaleFeedItem | null>(null);
+  // Session-only whale history for the drawer (HIP-67): both the initial
+  // fetch and Realtime trades feed it, deduped by id, capped at 50. In-memory
+  // only, so a page reload clears it.
+  const [historyTrades, setHistoryTrades] = useState<WhaleFeedItem[]>([]);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Live whale feed (HIP-57): on load and on every return to the visible
   // tab, fetch the last 8 trades and subscribe to the Realtime broadcast
@@ -914,6 +970,15 @@ export default function App() {
           // hidden there must be no scroller updates.
           if (!cancelled && document.visibilityState === 'visible') {
             setLiveTrades(trades.slice(0, 8));
+            // Merge, not replace: a Realtime trade can land before the fetch
+            // resolves. Dedupe by id (covers initial-fetch + Realtime
+            // redelivery), newest first, capped at 50.
+            setHistoryTrades((prev) => {
+              const fetchedIds = new Set(trades.map((t) => t.id));
+              return [...trades, ...prev.filter((t) => !fetchedIds.has(t.id))]
+                .sort((a, b) => b.ts_ms - a.ts_ms)
+                .slice(0, 50);
+            });
           }
         })
         .catch((err) => {
@@ -921,6 +986,7 @@ export default function App() {
         });
       unsubscribe = subscribeWhaleTrades(supabaseUrl, anonKey, (trade) => {
         setLiveTrades((prev) => [trade, ...prev.filter((t) => t.id !== trade.id)].slice(0, 8));
+        setHistoryTrades((prev) => [trade, ...prev.filter((t) => t.id !== trade.id)].slice(0, 50));
         setAlertTrade(trade);
       });
     };
@@ -1048,6 +1114,13 @@ export default function App() {
           </button>
           <nav className="ws-topnav">{nav()}</nav>
           <div className="ws-header-right">
+            <button
+              className="ws-iconbtn"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Whale trade history"
+            >
+              {Ic.bell}
+            </button>
             {user ? (
               <>
                 <span className="ws-userchip" title={user.email}>
@@ -1108,6 +1181,7 @@ export default function App() {
 
       {authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
       {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} />}
+      {drawerOpen && <WhaleHistoryDrawer trades={historyTrades} onClose={() => setDrawerOpen(false)} />}
     </div>
   );
 }
