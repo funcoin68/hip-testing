@@ -23,6 +23,10 @@ function row(overrides: Partial<KalshiEventRow>): KalshiEventRow {
     espn_end_ts: null,
     url: "https://kalshi.com/markets/kxnbagame/kxnbagame-26nov30bosmia",
     league: "NBA",
+    espn_period: null,
+    espn_time_remaining: null,
+    espn_home_score: null,
+    espn_away_score: null,
     ...overrides,
   };
 }
@@ -167,16 +171,20 @@ Deno.test("filterEvents: finished tab also excludes other-league and NULL-league
   }
 });
 
-/* ================= toPublicRow: response contract unchanged ================= */
+/* ================= toPublicRow: response contract (HIP-69) ================= */
 
-Deno.test("toPublicRow emits exactly the pre-change public field set (no league)", () => {
+Deno.test("toPublicRow emits exactly the public field set (no league)", () => {
   const out = toPublicRow(row({ league: "NBA" }));
   const keys = Object.keys(out).sort();
   const expected = [
     "away_team",
+    "espn_away_score",
     "espn_end_ts",
+    "espn_home_score",
+    "espn_period",
     "espn_start_ts",
     "espn_status",
+    "espn_time_remaining",
     "event_ticker",
     "home_team",
     "title",
@@ -184,6 +192,70 @@ Deno.test("toPublicRow emits exactly the pre-change public field set (no league)
   ];
   if (keys.join(",") !== expected.join(",")) {
     throw new Error(`expected public fields [${expected.join(",")}], got [${keys.join(",")}]`);
+  }
+});
+
+Deno.test("toPublicRow passes live-state values through verbatim", () => {
+  const out = toPublicRow(
+    row({
+      espn_status: "STATUS_IN_PROGRESS",
+      espn_period: 3,
+      espn_time_remaining: "7:42",
+      espn_home_score: 102,
+      espn_away_score: 98,
+    }),
+  );
+  if (out.espn_period !== 3) throw new Error(`expected period 3, got ${out.espn_period}`);
+  if (out.espn_time_remaining !== "7:42") {
+    throw new Error(`expected clock "7:42", got ${out.espn_time_remaining}`);
+  }
+  if (out.espn_home_score !== 102 || out.espn_away_score !== 98) {
+    throw new Error(
+      `expected scores 98/102 (away/home), got ${out.espn_away_score}/${out.espn_home_score}`,
+    );
+  }
+});
+
+Deno.test("toPublicRow keeps null live state as JSON null, never dropped or stringified", () => {
+  const out = toPublicRow(row({})); // all four live-state fields null
+  for (const key of [
+    "espn_period",
+    "espn_time_remaining",
+    "espn_home_score",
+    "espn_away_score",
+  ] as const) {
+    if (!(key in out)) throw new Error(`expected key ${key} present with null value`);
+    if (out[key] !== null) throw new Error(`expected ${key} null, got ${String(out[key])}`);
+  }
+  const serialized = JSON.stringify(out);
+  if (serialized.includes("undefined") || serialized.includes("NaN")) {
+    throw new Error(`serialized row contains placeholder text: ${serialized}`);
+  }
+  if (!serialized.includes('"espn_period":null')) {
+    throw new Error(`expected explicit null in JSON, got ${serialized}`);
+  }
+});
+
+Deno.test("filterEvents: active tab ignores live-state fields (filtering unchanged)", () => {
+  const live = row({
+    event_ticker: "LIVE",
+    espn_status: "STATUS_IN_PROGRESS",
+    espn_period: 3,
+    espn_time_remaining: "5:32",
+    espn_home_score: 102,
+    espn_away_score: 98,
+  });
+  const final = row({
+    event_ticker: "FINAL",
+    espn_status: "STATUS_FINAL",
+    espn_period: 4,
+    espn_time_remaining: "0:00",
+    espn_home_score: 110,
+    espn_away_score: 105,
+  });
+  const tickers = filterEvents([live, final], "NBA", "active", NOW).map((r) => r.event_ticker);
+  if (tickers.join(",") !== "LIVE") {
+    throw new Error(`expected active [LIVE] regardless of live state, got [${tickers.join(",")}]`);
   }
 });
 
