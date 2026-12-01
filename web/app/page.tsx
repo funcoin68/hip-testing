@@ -4,14 +4,16 @@
 // Data: NBA/NFL league tabs load real kalshi_events rows via the
 // kalshi-events edge function (HIP-60); per-game home/away whale volume is
 // real (HIP-77: the events' stored whale volume columns, served rounded to
-// 2dp) while the per-trade tape remains deterministic mock data (seeded
-// PRNG). Auth: real
+// 2dp) and the per-trade whale tape is real too (HIP-81: fetched per event
+// from the event-whale-trades edge function on expansion, cached 20s).
+// Auth: real
 // Google OAuth (HIP-49) — sign-in starts at the app's own /auth/google
 // route; Google redirects back to /auth/callback, which mints the session
 // cookie (httpOnly), read via /api/me and cleared via /api/logout.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { fetchEventWhaleTradesCached, getCachedEventWhaleTrades } from '@/lib/event-whale-trades';
 import { fetchLeagueEventsCached, getCachedLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
 import {
@@ -51,7 +53,6 @@ interface Game {
   // kalshi-events response; 0 for an event with no whale trades.
   whaleHomeVolume: number;
   whaleAwayVolume: number;
-  trades: WhaleTrade[];
 }
 
 interface User {
@@ -65,59 +66,17 @@ interface User {
 
 type View = { kind: 'home' } | { kind: 'league'; league: League } | { kind: 'settings' };
 
-/* ============ mock whale tape (PRD §6.2) + real-event row mapping ============ */
+/* ============ real-event row mapping ============ */
 
 const HOUR = 3600e3;
-
-function fnv1a(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function mulberry32(a: number): () => number {
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function generateTrades(key: string, w0: number, sched: number, w1: number): WhaleTrade[] {
-  const rand = mulberry32(fnv1a(key));
-  const out: WhaleTrade[] = [];
-  const count = 18 + Math.floor(rand() * 38);
-  let awayPrice = 35 + rand() * 30;
-  for (let i = 0; i < count; i++) {
-    let f: number;
-    const roll = rand();
-    const tipF = (sched - w0) / (w1 - w0);
-    if (roll < 0.4) f = rand() * Math.max(0.02, tipF);
-    else if (roll < 0.7) f = Math.min(0.98, tipF + (rand() - 0.35) * 0.12);
-    else f = 0.15 + rand() * 0.83;
-    const time = w0 + f * (w1 - w0);
-    awayPrice += (rand() - 0.5) * 9;
-    awayPrice = Math.min(96, Math.max(4, awayPrice));
-    const side: Side = rand() < 0.5 ? 'away' : 'home';
-    const price = Math.round(side === 'away' ? awayPrice : 100 - awayPrice);
-    const amount = Math.round(Math.pow(10, 3.2 + rand() * 2.4) / 50) * 50;
-    out.push({ id: `${key}-t${i}`, time: Math.round(time), side, amount, price });
-  }
-  return out.sort((a, b) => a.time - b.time);
-}
 
 // Map a kalshi_events row (via the kalshi-events edge function) onto the
 // existing Game shape. Live state (HIP-69: period, clock, scores) is set
 // only when the row carries it — NULL before tipoff or when ESPN omits a
 // field — so the card never renders placeholder values. Per-game home/away
-// whale volume comes from the row's stored columns (HIP-77); the whale tape
-// itself stays mocked, keyed by event_ticker and anchored to the real
-// scheduled start.
+// whale volume comes from the row's stored columns (HIP-77). The whale tape
+// itself is NOT on the Game: it loads per event on expansion (HIP-81) and
+// flows to GameRow/WhaleChart as a prop.
 function rowToGame(row: KalshiEventItem, league: League): Game {
   const scheduledStart = Date.parse(row.espn_start_ts);
   const status: GameStatus =
@@ -126,8 +85,6 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
       : row.espn_status === 'STATUS_IN_PROGRESS'
         ? 'live'
         : 'scheduled';
-  const now = Date.now();
-  const w1 = status === 'final' ? scheduledStart + 3 * HOUR : now;
   const game: Game = {
     id: row.event_ticker,
     league,
@@ -142,7 +99,6 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
     // instead of crashing fmtVol on a NULL slipping past the typed contract.
     whaleHomeVolume: row.whale_home_volume ?? 0,
     whaleAwayVolume: row.whale_away_volume ?? 0,
-    trades: generateTrades(row.event_ticker, scheduledStart - 6 * HOUR, scheduledStart, w1),
   };
   if (row.espn_period !== null) game.period = row.espn_period;
   if (row.espn_time_remaining !== null) game.clock = row.espn_time_remaining;
@@ -157,10 +113,10 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
 interface Stats {
   aw: number; hm: number; ac: number; hc: number; pre: number; post: number; maxT: WhaleTrade | null;
 }
-function tradeStats(g: Game): Stats {
+function tradeStats(g: Game, trades: WhaleTrade[]): Stats {
   let aw = 0, hm = 0, ac = 0, hc = 0, pre = 0, post = 0;
   let maxT: WhaleTrade | null = null;
-  for (const t of g.trades) {
+  for (const t of trades) {
     if (t.side === 'away') { aw += t.amount; ac++; } else { hm += t.amount; hc++; }
     if (!maxT || t.amount > maxT.amount) maxT = t;
     if (t.time < g.scheduledStart) pre++; else post++;
@@ -274,11 +230,10 @@ function niceCeil(v: number): number {
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
 }
 
-function WhaleChart({ game }: { game: Game }) {
+function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
   const [hover, setHover] = useState<Hover | null>(null);
 
   const model = useMemo(() => {
-    const trades = game.trades;
     const times = trades.map((t) => t.time).concat([game.scheduledStart]);
     const tMin = Math.min(...times);
     const tMax = Math.max(...times);
@@ -310,7 +265,7 @@ function WhaleChart({ game }: { game: Game }) {
     const xTicks: number[] = [];
     for (let i = 0; i <= 6; i++) xTicks.push(d0 + ((d1 - d0) * i) / 6);
     return { X, yA, xSched, barW, awayPath, homePath, amtTicks, xTicks, d0, d1, amtMax };
-  }, [game]);
+  }, [game, trades]);
 
   function onMove(e: React.MouseEvent<SVGSVGElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -318,7 +273,7 @@ function WhaleChart({ game }: { game: Game }) {
     const t0 = model.d0 + ((sx - CH.ML) / PW) * (model.d1 - model.d0);
     let best: WhaleTrade | null = null;
     let bd = Infinity;
-    for (const t of game.trades) {
+    for (const t of trades) {
       const d = Math.abs(t.time - t0);
       if (d < bd) { bd = d; best = t; }
     }
@@ -426,7 +381,7 @@ function WhaleChart({ game }: { game: Game }) {
         <path d={model.homePath} fill="none" stroke="#fbbf24" strokeWidth="1.4" opacity="0.75" strokeLinejoin="round" />
 
         {/* diverging trade bars (FR-4.4): away up, home down */}
-        {game.trades.map((t) => {
+        {trades.map((t) => {
           const h = Math.max(1.5, model.yA(t.amount));
           const x = model.X(t.time) - model.barW / 2;
           const y = t.side === 'away' ? CY - h : CY;
@@ -532,8 +487,25 @@ function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
 
 /* ================= GameRow (FR-3.2, FR-3.4) ================= */
 
-function GameRow({ game, open, onToggle }: { game: Game; open: boolean; onToggle: () => void }) {
-  const s = tradeStats(game);
+function GameRow({
+  game,
+  open,
+  onToggle,
+  trades,
+  tradesLoading,
+  tradesError,
+}: {
+  game: Game;
+  open: boolean;
+  onToggle: () => void;
+  // HIP-81: the real per-event whale tape, fetched on expansion. null = not
+  // fetched yet (first load in flight); on a failed refetch the last good
+  // array stays here so the stale chart keeps rendering.
+  trades: WhaleTrade[] | null;
+  tradesLoading: boolean;
+  tradesError: boolean;
+}) {
+  const s = trades ? tradeStats(game, trades) : null;
   // HIP-77: the volume split bar renders the real per-game whale volume
   // from the kalshi-events response, not the mocked tape. A game with zero
   // whale trades is 0/0 — bar sides 0%.
@@ -628,25 +600,52 @@ function GameRow({ game, open, onToggle }: { game: Game; open: boolean; onToggle
                   <span className="lg lg-home" /> {game.home} (home)
                 </span>
               </div>
-              <WhaleChart game={game} />
-              <div className="ws-sumstrip">
-                <span>
-                  trades pre-tip <b className="ws-c-away">{s.pre}</b>
-                </span>
-                <span>
-                  {game.league === 'NBA' ? 'post-tip' : 'post-kickoff'}{' '}
-                  <b className="ws-c-home">{s.post}</b>
-                </span>
-                {s.maxT && (
-                  <span>
-                    largest single trade{' '}
-                    <b style={{ color: 'var(--live)' }}>{fmtFull(s.maxT.amount)}</b>{' '}
+              {/* HIP-81: a failed refetch shows an error indicator AND keeps
+                  the stale chart rendered — the tape is never cleared or
+                  replaced by an error-only state while data exists. */}
+              {tradesError && (
+                <div className="ws-timeago" style={{ color: 'var(--down)', padding: '4px 0' }} role="alert">
+                  {trades
+                    ? 'Could not refresh whale trades — showing the last loaded tape.'
+                    : 'Failed to load whale trades. Try again shortly.'}
+                </div>
+              )}
+              {trades === null ? (
+                !tradesError && (
+                  <div className="ws-spinner-wrap" role="status">
+                    <span className="ws-spinner" />
                     <span className="ws-timeago">
-                      ({s.maxT.side === 'away' ? game.away : game.home}, {fmtPrice(s.maxT.price)})
+                      {tradesLoading ? 'Loading whale trades…' : 'Whale trades unavailable.'}
                     </span>
-                  </span>
-                )}
-              </div>
+                  </div>
+                )
+              ) : trades.length === 0 ? (
+                <div className="ws-empty">No whale trades recorded for this game yet.</div>
+              ) : (
+                <>
+                  <WhaleChart game={game} trades={trades} />
+                  {s && (
+                    <div className="ws-sumstrip">
+                      <span>
+                        trades pre-tip <b className="ws-c-away">{s.pre}</b>
+                      </span>
+                      <span>
+                        {game.league === 'NBA' ? 'post-tip' : 'post-kickoff'}{' '}
+                        <b className="ws-c-home">{s.post}</b>
+                      </span>
+                      {s.maxT && (
+                        <span>
+                          largest single trade{' '}
+                          <b style={{ color: 'var(--live)' }}>{fmtFull(s.maxT.amount)}</b>{' '}
+                          <span className="ws-timeago">
+                            ({s.maxT.side === 'away' ? game.away : game.home}, {fmtPrice(s.maxT.price)})
+                          </span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           )}
         </div>
@@ -735,6 +734,9 @@ function LeagueView({
   tab,
   expandedGame,
   pendingGame,
+  expandedTrades,
+  expandedTradesLoading,
+  expandedTradesError,
   onTabChange,
   onToggleGame,
   onResolvePendingGame,
@@ -743,6 +745,11 @@ function LeagueView({
   tab: 'active' | 'finished';
   expandedGame: string | null;
   pendingGame: string | null;
+  // HIP-81: the expanded game's whale tape, owned by App (one expansion at a
+  // time, so a single slot suffices). Only the open GameRow consumes it.
+  expandedTrades: WhaleTrade[] | null;
+  expandedTradesLoading: boolean;
+  expandedTradesError: boolean;
   onTabChange: (tab: 'active' | 'finished') => void;
   onToggleGame: (id: string | null) => void;
   onResolvePendingGame: (ticker: string | null) => void;
@@ -855,6 +862,9 @@ function LeagueView({
               game={g}
               open={expandedGame === g.id}
               onToggle={() => onToggleGame(expandedGame === g.id ? null : g.id)}
+              trades={expandedGame === g.id ? expandedTrades : null}
+              tradesLoading={expandedGame === g.id && expandedTradesLoading}
+              tradesError={expandedGame === g.id && expandedTradesError}
             />
           ))}
         </section>
@@ -1023,6 +1033,14 @@ export default function App() {
   // LeagueView/GameRow so the query string can mirror them.
   const [tab, setTab] = useState<'active' | 'finished'>('active');
   const [expandedGame, setExpandedGame] = useState<string | null>(null);
+  // HIP-81: per-event whale tapes, keyed by event ticker. Entries persist
+  // across collapse/re-expand so a stale tape stays renderable during a
+  // revalidation fetch (stale-while-revalidate); the 20s freshness window
+  // itself lives in lib/event-whale-trades. tradesError holds the ticker
+  // whose last fetch failed (one expansion at a time, so one slot).
+  const [eventTrades, setEventTrades] = useState<Record<string, WhaleTrade[]>>({});
+  const [tradesLoading, setTradesLoading] = useState(false);
+  const [tradesError, setTradesError] = useState<string | null>(null);
   // Raw ?game= ticker from the URL, awaiting validation against fetched
   // kalshi_events rows inside LeagueView.
   const [pendingGame, setPendingGame] = useState<string | null>(null);
@@ -1103,6 +1121,52 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
+
+  // Per-event whale tape (HIP-81): expanding a game fetches its real trades
+  // from the event-whale-trades edge function. Fresh cache hit (< 20s since
+  // the last successful fetch) renders with zero network calls; a stale or
+  // missing entry refetches while the previously fetched tape stays rendered
+  // (stale-while-revalidate — eventTrades is never cleared here). A failed
+  // refetch sets the error flag WITHOUT touching the stored tape, so the
+  // chart keeps rendering stale data next to the error indicator. Covers
+  // both toggle expansion and the ?game= deep link through this one path.
+  useEffect(() => {
+    if (!expandedGame) return;
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!supabaseUrl || !anonKey) {
+      // Same warn-and-skip pattern as the live whale feed: a missing Vercel
+      // env must be visible, not a silent dead chart.
+      console.warn('event whale trades disabled — missing NEXT_PUBLIC_SUPABASE_URL/ANON_KEY');
+      setTradesError(expandedGame);
+      return;
+    }
+    const fresh = getCachedEventWhaleTrades(expandedGame);
+    if (fresh) {
+      setEventTrades((prev) => ({ ...prev, [expandedGame]: fresh }));
+      setTradesError((prev) => (prev === expandedGame ? null : prev));
+      setTradesLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setTradesLoading(true);
+    fetchEventWhaleTradesCached(supabaseUrl, anonKey, expandedGame)
+      .then((trades) => {
+        if (cancelled) return;
+        setEventTrades((prev) => ({ ...prev, [expandedGame]: trades }));
+        setTradesError((prev) => (prev === expandedGame ? null : prev));
+        setTradesLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error(`event whale trades fetch failed (${expandedGame})`, err);
+        setTradesError(expandedGame);
+        setTradesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expandedGame]);
 
   useEffect(() => {
     setMounted(true);
@@ -1293,6 +1357,9 @@ export default function App() {
             tab={tab}
             expandedGame={expandedGame}
             pendingGame={pendingGame}
+            expandedTrades={expandedGame ? (eventTrades[expandedGame] ?? null) : null}
+            expandedTradesLoading={tradesLoading}
+            expandedTradesError={tradesError !== null && tradesError === expandedGame}
             onTabChange={changeTab}
             onToggleGame={setExpandedGame}
             onResolvePendingGame={resolvePendingGame}
