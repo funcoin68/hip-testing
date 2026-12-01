@@ -11,6 +11,7 @@
 // route; Google redirects back to /auth/callback, which mints the session
 // cookie (httpOnly), read via /api/me and cleared via /api/logout.
 
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchEventWhaleTradesCached, getCachedEventWhaleTrades } from '@/lib/event-whale-trades';
@@ -1464,6 +1465,10 @@ export default function App() {
         <aside className="ws-aside">
           <div className="ws-aside-label">CATEGORIES</div>
           {nav()}
+          <div className="ws-aside-legal">
+            <Link href="/terms">Terms of Service</Link>
+            <Link href="/privacy">Privacy Policy</Link>
+          </div>
         </aside>
         {view.kind === 'home' && <HomeView goLeague={goLeague} />}
         {view.kind === 'league' && (
