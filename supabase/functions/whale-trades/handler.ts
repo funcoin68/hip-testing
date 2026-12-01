@@ -9,8 +9,9 @@
 // <event_ticker>-<YES_CODE>; the event ticker encodes
 // <YYMMM><DD><AWAY><HOME> (fixed 3+3 split for NBA, unique split into two
 // known codes for the 2-3 letter NFL codes). side=yes passes the YES code
-// and stored price through; side=no maps to the complement team at
-// 1 - price. Anything unparseable raises — the outcome is never guessed —
+// through; side=no maps to the complement team; both keep the raw stored
+// price (HIP-72: the side flips, the price never does). Anything
+// unparseable raises — the outcome is never guessed —
 // and the caller skips that row with a console.error (fail visibly).
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
@@ -51,7 +52,7 @@ export interface NormalizedWhaleTrade {
   home: string;
   outcome: string; // yes-normalized: the contract the taker actually bought
   count_fp: number;
-  price: number; // yes-normalized price of the bought contract
+  price: number; // raw taker-side price of the bought contract (never complemented)
   notional_dollars: number; // count_fp x taker-side price (money that moved)
   is_block_trade: boolean;
   ts_ms: number;
@@ -124,10 +125,9 @@ export function normalizeWhaleTrade(row: WhaleTradeRow): NormalizedWhaleTrade {
   }
   const takerPrice = Number(row.price_dollars);
   const count = Number(row.count_fp);
-  // Round the derived dollar values to kill binary float dust (1 - 0.37 is
-  // 0.6299999999999999 in doubles); the Python producer's Decimal math is
-  // exact, and both producers must emit identical JSON.
-  const price = side === "yes" ? takerPrice : Math.round((1 - takerPrice) * 1e6) / 1e6;
+  // Round the derived notional to kill binary float dust; the Python
+  // producer's Decimal math is exact, and both producers must emit
+  // identical JSON. The price itself passes through raw (HIP-72).
   const notional = Math.round(count * takerPrice * 100) / 100;
   return {
     id: row.id,
@@ -136,7 +136,7 @@ export function normalizeWhaleTrade(row: WhaleTradeRow): NormalizedWhaleTrade {
     home,
     outcome: side === "yes" ? yesCode : complement,
     count_fp: count,
-    price,
+    price: takerPrice,
     notional_dollars: notional,
     is_block_trade: row.is_block_trade,
     ts_ms: row.ts_ms,

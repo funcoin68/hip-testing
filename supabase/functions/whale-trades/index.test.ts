@@ -50,9 +50,9 @@ Deno.test("normalize: side=yes passes the YES code and price through", () => {
   }
 });
 
-Deno.test("normalize: side=no maps to the complement outcome at 1 - price (AC fixture)", () => {
+Deno.test("normalize: side=no maps to the complement outcome at the raw price (AC fixture)", () => {
   // Stored trade: side=no, price_dollars=0.37 on KXNFLGAME-26NOV30CARTB-CAR
-  // -> complement outcome TB at price 0.63.
+  // -> complement outcome TB at the raw taker-side price 0.37 (HIP-72).
   const trade = normalizeWhaleTrade(
     row({
       market_ticker: "KXNFLGAME-26NOV30CARTB-CAR",
@@ -65,8 +65,8 @@ Deno.test("normalize: side=no maps to the complement outcome at 1 - price (AC fi
   if (trade.outcome !== "TB") {
     throw new Error(`expected complement outcome TB, got ${trade.outcome}`);
   }
-  if (trade.price !== 0.63) {
-    throw new Error(`expected price 0.63, got ${trade.price}`);
+  if (trade.price !== 0.37) {
+    throw new Error(`expected raw price 0.37, got ${trade.price}`);
   }
   if (trade.away !== "CAR" || trade.home !== "TB") {
     throw new Error(`expected CAR @ TB, got ${trade.away} @ ${trade.home}`);
@@ -83,8 +83,8 @@ Deno.test("normalize: side=no on a home YES code complements to away", () => {
   const trade = normalizeWhaleTrade(
     row({ market_ticker: "KXNBAGAME-26NOV24BOSMIA-MIA", taker_outcome_side: "no", price_dollars: 0.4 }),
   );
-  if (trade.outcome !== "BOS" || trade.price !== 0.6) {
-    throw new Error(`expected BOS @ 0.6, got ${trade.outcome} @ ${trade.price}`);
+  if (trade.outcome !== "BOS" || trade.price !== 0.4) {
+    throw new Error(`expected BOS @ 0.4 (raw price), got ${trade.outcome} @ ${trade.price}`);
   }
 });
 
