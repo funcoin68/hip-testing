@@ -6,6 +6,7 @@ export const metadata: Metadata = {
   title: "WhaleSonar · Whale Trade Radar",
   description:
     "WhaleSonar — timing and size of whale trades on Kalshi prediction markets, event by event.",
+  icons: { icon: [{ url: "/whale-logo.png", type: "image/png", sizes: "64x64" }] },
 };
 
 export const viewport: Viewport = {
