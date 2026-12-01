@@ -177,7 +177,8 @@ def normalize_whale_trade(trade: Mapping[str, Any], price_dollars: Decimal) -> d
     ``nba_scanner._parse_ticker_suffix`` rule, so this producer and the
     whale-trades edge function emit identical codes). A "yes" taker bought
     the YES code at ``price_dollars`` (passthrough); a "no" taker bought the
-    complement — the other of {away, home} — at ``1 - price_dollars``.
+    complement — the other of {away, home} — at the same raw
+    ``price_dollars`` (HIP-72: the side flips, the price never does).
     ``notional_dollars`` is ``count_fp x price_dollars``, the money that
     actually moved, unchanged by normalization. An unknown side, series, or
     yes code, or an unparseable ticker, raises ``ValueError`` — the outcome
@@ -213,7 +214,7 @@ def normalize_whale_trade(trade: Mapping[str, Any], price_dollars: Decimal) -> d
         count_fp = Decimal(str(trade["count_fp"]))
     except InvalidOperation as exc:
         raise ValueError(f"malformed count_fp {trade['count_fp']!r}") from exc
-    outcome, price = (yes_code, price_dollars) if side == "yes" else (complement, 1 - price_dollars)
+    outcome, price = (yes_code, price_dollars) if side == "yes" else (complement, price_dollars)
     return {
         "market_ticker": market_ticker,
         "away": away,

@@ -1136,7 +1136,7 @@ PARSEABLE_TICKER = "KXNFLGAME-26NOV30CARTB-CAR"
 
 def _no_side_whale_trade(**overrides) -> dict:
     """An 8000-contract no-side trade at $0.37 = $2960 on a parseable NFL
-    ticker (normalizes to the complement outcome TB at 1 - 0.37 = 0.63)."""
+    ticker (normalizes to the complement outcome TB at the raw price 0.37)."""
     return _whale_trade(
         market_ticker=PARSEABLE_TICKER,
         taker_outcome_side="no",
@@ -1165,7 +1165,7 @@ def test_persisted_whale_trade_is_broadcast_yes_normalized_with_its_row_id(
     assert broadcast["away"] == "CAR"
     assert broadcast["home"] == "TB"
     assert broadcast["outcome"] == "TB"  # complement of the NO-side yes code CAR
-    assert broadcast["price"] == 0.63  # 1 - 0.37
+    assert broadcast["price"] == 0.37  # raw taker-side price (HIP-72)
     assert broadcast["notional_dollars"] == 2960.0
     assert broadcast["count_fp"] == 8000.0
     assert broadcast["is_block_trade"] is False
