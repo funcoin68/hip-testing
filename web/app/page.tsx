@@ -209,6 +209,12 @@ const Ic = {
       <path d="M5.8 11.4a1.2 1.2 0 0 0 2.4 0" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
     </svg>
   ),
+  feedback: (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <path d="M2 2.4h10v7.2H6.6L3.4 12.2V9.6H2V2.4z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M4.6 6h4.8M4.6 8.2h3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  ),
 };
 
 /* ================= WhaleChart (FR-4, custom SVG) ================= */
@@ -980,6 +986,75 @@ function WhaleAlertDialog({ trade, onClose }: { trade: WhaleFeedItem; onClose: (
   );
 }
 
+/* ================= FeedbackDialog (HIP-85) ================= */
+
+// Feedback form with no backend: a valid submit composes a mailto: to
+// support with the category in the subject and the message (plus optional
+// name) in the body, then closes. encodeURIComponent percent-encodes
+// newlines and &/?/# correctly — same idiom as lib/event-whale-trades.
+// Dismissal matches the other overlays: X button, backdrop click, Escape.
+function FeedbackDialog({ onClose }: { onClose: () => void }) {
+  const [category, setCategory] = useState<'Feedback' | 'Product request'>('Feedback');
+  const [message, setMessage] = useState('');
+  const [name, setName] = useState('');
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const submit = () => {
+    const body = name.trim() ? `Name: ${name.trim()}\n\n${message}` : message;
+    window.location.href = `mailto:support@oddsbuddy.us?subject=${encodeURIComponent(
+      `[Whale Tracker] ${category}`
+    )}&body=${encodeURIComponent(body)}`;
+    onClose();
+  };
+  return (
+    <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Send feedback" onClick={onClose}>
+      <div className="ws-dialog" onClick={(e) => e.stopPropagation()}>
+        <h3 style={{ margin: '0 0 4px' }}>Send feedback</h3>
+        <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
+          Opens your mail client addressed to support@oddsbuddy.us
+        </p>
+        <div className="ws-tabs" role="tablist">
+          <button role="tab" aria-selected={category === 'Feedback'} className={category === 'Feedback' ? 'active' : ''} onClick={() => setCategory('Feedback')}>
+            Feedback
+          </button>
+          <button role="tab" aria-selected={category === 'Product request'} className={category === 'Product request' ? 'active' : ''} onClick={() => setCategory('Product request')}>
+            Product request
+          </button>
+        </div>
+        <label className="ws-field">
+          Message
+          <textarea
+            className="ws-textarea"
+            rows={5}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+          />
+        </label>
+        <label className="ws-field">
+          Name (optional)
+          <input
+            className="ws-input"
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <button className="ws-btn ws-btn-primary ws-btn-block" disabled={!message.trim()} onClick={submit}>
+          Send feedback
+        </button>
+        <button className="ws-x" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* ================= WhaleHistoryDrawer (HIP-67) ================= */
 
 // Session-only whale trade history: slides in from the right over the page
@@ -1053,6 +1128,7 @@ export default function App() {
   // only, so a page reload clears it.
   const [historyTrades, setHistoryTrades] = useState<WhaleFeedItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   // Live whale feed (HIP-57): on load and on every return to the visible
   // tab, fetch the last 8 trades and subscribe to the Realtime broadcast
@@ -1322,6 +1398,13 @@ export default function App() {
             >
               {Ic.bell}
             </button>
+            <button
+              className="ws-iconbtn"
+              onClick={() => setFeedbackOpen(true)}
+              aria-label="Send feedback"
+            >
+              {Ic.feedback}
+            </button>
             {user ? (
               <>
                 <span className="ws-userchip" title={user.email}>
@@ -1396,6 +1479,7 @@ export default function App() {
       {authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
       {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} />}
       {drawerOpen && <WhaleHistoryDrawer trades={historyTrades} onClose={() => setDrawerOpen(false)} />}
+      {feedbackOpen && <FeedbackDialog onClose={() => setFeedbackOpen(false)} />}
     </div>
   );
 }
