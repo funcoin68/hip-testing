@@ -35,10 +35,6 @@ site_url = "http://127.0.0.1:3000"
 enabled = true
 deno_version = 2
 
-# Hello-world scope: the AC requires an unauthenticated curl to return 200.
-[functions.hello-world]
-verify_jwt = false
-
 # /me requires a valid Supabase user token: the gateway rejects bad tokens
 # here, and the function re-validates via auth.getUser (defense in depth).
 [functions.me]

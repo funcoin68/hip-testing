@@ -38,7 +38,7 @@ Supabase Postgres is the persistence layer; there is no other database.
 - TWO projects: staging (the stage 8b CI target) and prod (dormant — stage 9b only once it is wired). Wired refs render in the mechanical block below from the repo vars SUPABASE_STAGING_REF / SUPABASE_PROD_REF; set those vars when the projects exist.
 - Migrations live in `supabase/migrations/` as `<timestamp>_name.sql` and are the only schema source. Apply to staging first (stage 8b); prod stays untouched until stage 9b wires it.
 - Access is secrets-only: `SUPABASE_DB_URI` (libpq URI without an embedded password) + `SUPABASE_DB_PW`. Never commit values — `.env.example` documents the shape with empty values.
-- Edge functions live in `supabase/functions/<name>/index.ts` (`hello-world` is the scaffold example).
+- Edge functions live in `supabase/functions/<name>/index.ts`.
 - The mechanical blocks below are regenerated from disk on every run — trust them over this prose.
 
 ## 4. API / interface contracts

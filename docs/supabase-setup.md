@@ -5,8 +5,6 @@ This repo's Supabase project lives under `supabase/`:
 - `supabase/migrations/` — SQL migrations for `kalshi_events` and
   `kalshi_markets` (RLS enabled: `anon` can SELECT, writes are rejected;
   `service_role` bypasses RLS for server-side ingestion).
-- `supabase/functions/hello-world/` — hello-world edge function returning
-  `{"status": "ok"}`.
 - `supabase/config.toml` — CLI config (no secrets; the project ref comes from
   `supabase link`, which stores local state that is not committed).
 
@@ -75,24 +73,7 @@ supabase db push                   # applies supabase/migrations/ remotely
 `supabase db push` may prompt for the database password
 (`SUPABASE_DB_PASSWORD`).
 
-## 4. Deploy and invoke the hello-world edge function
-
-```bash
-supabase functions deploy hello-world
-curl -i https://<your-project-ref>.supabase.co/functions/v1/hello-world
-# HTTP/2 200
-# {"status":"ok"}
-```
-
-`config.toml` sets `verify_jwt = false` for this function, so the plain curl
-above returns 200 without an Authorization header. Locally:
-
-```bash
-supabase functions serve hello-world --no-verify-jwt
-curl -i http://127.0.0.1:54321/functions/v1/hello-world
-```
-
-## 5. Querying via the Data API (RLS check)
+## 4. Querying via the Data API (RLS check)
 
 With the anon key (`$SUPABASE_ANON_KEY` — placeholder, never hardcode):
 
@@ -111,7 +92,7 @@ curl -s -X POST "$SUPABASE_URL/rest/v1/kalshi_events" \
 The same holds for `kalshi_markets`. Server-side ingestion must use the
 service-role key, which bypasses RLS.
 
-## 6. CI/CD (added 2026-11-26)
+## 5. CI/CD (added 2026-11-26)
 
 - **PRs touching `supabase/`** run `supabase-ci.yml`: migrations replay on an
   empty local stack, `db lint`, schema/RLS smoke, `deno check` of functions.
@@ -120,5 +101,3 @@ service-role key, which bypasses RLS.
   `SUPABASE_STAGING_REF`): `db push` + `functions deploy` to staging, then a
   post-deploy smoke against the real project (function 200, table reachable,
   anon write rejected). Prod is stage 9b's job with `SUPABASE_PROD_REF`.
-- **`supabase-keepalive.yml`** pings `hello-world` Mon/Thu on every wired-up
-  ref so free-tier projects don't pause for idleness.
