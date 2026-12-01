@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { fetchLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
+import { fetchLeagueEventsCached, getCachedLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
 import {
   fetchRecentWhaleTrades,
@@ -689,9 +689,21 @@ function LeagueView({ league }: { league: League }) {
       return;
     }
     let cancelled = false;
+    // Cache hit (HIP-66): render the stored rows instantly — no fetch, no
+    // spinner — and skip the network entirely inside the 30s window.
+    const cached = getCachedLeagueEvents(league, tab);
+    if (cached) {
+      setGames(cached.map((r) => rowToGame(r, league)));
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    // Cache miss: clear the previous selection's rows immediately (AC1),
+    // then fetch fresh.
+    setGames([]);
     setLoading(true);
     setError(null);
-    fetchLeagueEvents(supabaseUrl, anonKey, league, tab)
+    fetchLeagueEventsCached(supabaseUrl, anonKey, league, tab)
       .then((rows) => {
         if (cancelled) return;
         setGames(rows.map((r) => rowToGame(r, league)));
@@ -735,12 +747,17 @@ function LeagueView({ league }: { league: League }) {
         {tab === 'finished' && <span className="ws-range-note">last 2 days only</span>}
       </div>
 
-      {loading && <div className="ws-empty">Loading events…</div>}
+      {loading && (
+        <div className="ws-spinner-wrap" role="status">
+          <span className="ws-spinner" />
+          <span className="ws-timeago">Loading events…</span>
+        </div>
+      )}
       {!loading && error && <div className="ws-empty">{error}</div>}
       {!loading && !error && list.length === 0 && (
         <div className="ws-empty">No games in this window. Check back closer to tip-off.</div>
       )}
-      {dayGroups.map((grp) => (
+      {!loading && !error && dayGroups.map((grp) => (
         <section key={grp.day} className="ws-daygroup">
           <h3 className="ws-dayhead">{grp.day}</h3>
           {grp.rows.map((g) => (
