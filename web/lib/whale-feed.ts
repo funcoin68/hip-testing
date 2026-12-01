@@ -110,10 +110,10 @@ export function normalizeFeedTrade(item: unknown): WhaleFeedItem {
     throw new Error(`whale feed item is not an object: ${typeof item}`);
   }
   const row = item as Record<string, unknown>;
-  if ("outcome" in row) {
+  if (typeof row.outcome === "string") {
     return row as unknown as WhaleFeedItem;
   }
-  if (!("taker_outcome_side" in row)) {
+  if (typeof row.taker_outcome_side !== "string") {
     throw new Error("whale feed item has neither outcome nor taker_outcome_side");
   }
   const raw = row as unknown as RawWhaleTradeRow;
