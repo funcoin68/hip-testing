@@ -230,8 +230,14 @@ const Ic = {
   ),
   gear: (
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-      <circle cx="7" cy="7" r="2" stroke="currentColor" />
-      <path d="M7 1v2M7 11v2M1 7h2M11 7h2M2.8 2.8l1.4 1.4M9.8 9.8l1.4 1.4M11.2 2.8 9.8 4.2M4.2 9.8l-1.4 1.4" stroke="currentColor" strokeLinecap="round" />
+      <circle cx="7" cy="7" r="4.2" stroke="currentColor" strokeWidth="1.2" />
+      <path
+        d="M11.2 7h1.4M7 11.2v1.4M2.8 7H1.4M7 2.8V1.4M9.97 9.97l.99.99M4.03 9.97l-.99.99M9.97 4.03l.99-.99M4.03 4.03l-.99-.99"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+      <circle cx="7" cy="7" r="2" stroke="currentColor" strokeWidth="1.2" />
     </svg>
   ),
   out: (
