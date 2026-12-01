@@ -40,6 +40,7 @@ interface Game {
   home: string;
   scheduledStart: number;
   status: GameStatus;
+  period?: number;
   clock?: string;
   awayScore?: number;
   homeScore?: number;
@@ -105,10 +106,10 @@ function generateTrades(key: string, w0: number, sched: number, w1: number): Wha
 }
 
 // Map a kalshi_events row (via the kalshi-events edge function) onto the
-// existing Game shape. kalshi_events has no clock or score columns, so
-// clock/awayScore/homeScore stay unset — the row renders the LIVE badge
-// without a clock rather than fabricated values. Whale trades stay mocked,
-// keyed by event_ticker and anchored to the real scheduled start.
+// existing Game shape. Live state (HIP-69: period, clock, scores) is set
+// only when the row carries it — NULL before tipoff or when ESPN omits a
+// field — so the card never renders placeholder values. Whale trades stay
+// mocked, keyed by event_ticker and anchored to the real scheduled start.
 function rowToGame(row: KalshiEventItem, league: League): Game {
   const scheduledStart = Date.parse(row.espn_start_ts);
   const status: GameStatus =
@@ -119,7 +120,7 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
         : 'scheduled';
   const now = Date.now();
   const w1 = status === 'final' ? scheduledStart + 3 * HOUR : now;
-  return {
+  const game: Game = {
     id: row.event_ticker,
     league,
     away: row.away_team,
@@ -131,6 +132,14 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
       `https://kalshi.com/markets/${league.toLowerCase()}/${row.event_ticker.toLowerCase()}`,
     trades: generateTrades(row.event_ticker, scheduledStart - 6 * HOUR, scheduledStart, w1),
   };
+  if (row.espn_period !== null) game.period = row.espn_period;
+  if (row.espn_time_remaining !== null) game.clock = row.espn_time_remaining;
+  // Scores map both-or-neither so no render path can show "98–undefined".
+  if (row.espn_home_score !== null && row.espn_away_score !== null) {
+    game.homeScore = row.espn_home_score;
+    game.awayScore = row.espn_away_score;
+  }
+  return game;
 }
 
 interface Stats {
@@ -157,6 +166,8 @@ const fmtMoney = (n: number) =>
   n >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(1)}K` : `$${n}`;
 const fmtFull = (n: number) => `$${n.toLocaleString('en-US')}`;
 const fmtPrice = (c: number) => `${c}¢`;
+// ESPN period numbering, both leagues: 1–4 regulation quarters, 5+ overtime.
+const fmtPeriod = (p: number) => (p <= 4 ? `Q${p}` : p === 5 ? 'OT' : `${p - 4}OT`);
 
 function fmtRel(ts: number, now: number): string {
   const diff = ts - now;
@@ -521,13 +532,18 @@ function GameRow({ game }: { game: Game }) {
             {fmtDay(game.scheduledStart)}
             <span className="ws-kick-sub">{fmtTime(game.scheduledStart)}</span>
           </span>
-          {/* kalshi_events has no clock/score columns — render the spans
-              only when a source provides them, never fabricated values. */}
-          {game.status === 'live' && game.clock !== undefined && (
-            <span className="ws-clock">
-              {game.clock} · {game.awayScore}–{game.homeScore}
-            </span>
-          )}
+          {/* Live state (HIP-69) is null before tipoff or when ESPN omits a
+              field — render the line only when every part is present, never
+              a placeholder. Away score first, home last, teams labeled. */}
+          {game.status === 'live' &&
+            game.period !== undefined &&
+            game.clock !== undefined &&
+            game.awayScore !== undefined &&
+            game.homeScore !== undefined && (
+              <span className="ws-clock">
+                {fmtPeriod(game.period)} · {game.clock} · {game.away} {game.awayScore} – {game.homeScore} {game.home}
+              </span>
+            )}
           {game.status === 'final' && game.awayScore !== undefined && (
             <span className="ws-clock" style={{ color: 'var(--muted)' }}>
               {game.awayScore}–{game.homeScore} F

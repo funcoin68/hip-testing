@@ -13,6 +13,12 @@ export interface KalshiEventItem {
   espn_status: string;
   espn_end_ts: string | null;
   url: string | null;
+  // HIP-69 live state (HIP-56 columns): null before tipoff or when ESPN
+  // omits a field — the card renders no live section for nulls.
+  espn_period: number | null;
+  espn_time_remaining: string | null;
+  espn_home_score: number | null;
+  espn_away_score: number | null;
 }
 
 export type LeagueTab = "active" | "finished";
