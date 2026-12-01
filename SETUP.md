@@ -153,5 +153,6 @@ header comments document each fix if you need to debug.
   `supabase-deploy-staging.yml` (merge to main -> staging db push + functions
   + post-deploy smoke; dormant until `SUPABASE_STAGING_REF`; staging DB
   password is its own secret `SUPABASE_STAGING_DB_PASSWORD`),
-  `supabase-keepalive.yml` (Mon/Thu hello-world ping per wired-up ref — free
-  tier pauses after ~7 idle days).
+  `supabase-keepalive.yml` (Mon/Thu keepalive ping per wired-up ref — free
+  tier pauses after ~7 idle days; still targets the removed hello-world
+  function, pending human retarget since workflows are human-owned).
