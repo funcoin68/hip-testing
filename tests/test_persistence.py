@@ -1044,7 +1044,8 @@ def test_normalize_whale_trade_side_yes_passes_the_outcome_and_price_through() -
 def test_normalize_whale_trade_side_no_maps_to_the_complement_outcome() -> None:
     """AC fixture: a stored trade with side=no and price_dollars=0.37 on
     KXNFLGAME-26NOV30CARTB-CAR normalizes to the complement outcome TB at
-    1 - 0.37 = 0.63."""
+    the raw taker-side price 0.37 (HIP-72: the side flips, the price does
+    not — no 1 - p complement)."""
     trade = _raw_trade(
         market_ticker="KXNFLGAME-26NOV30CARTB-CAR",
         taker_outcome_side="no",
@@ -1056,7 +1057,7 @@ def test_normalize_whale_trade_side_no_maps_to_the_complement_outcome() -> None:
     assert payload["away"] == "CAR"
     assert payload["home"] == "TB"
     assert payload["outcome"] == "TB"
-    assert payload["price"] == 0.63
+    assert payload["price"] == 0.37  # raw taker-side price, unchanged
     assert payload["notional_dollars"] == 2960.0  # 8000 x $0.37 taker-side
     assert payload["is_block_trade"] is True
 
