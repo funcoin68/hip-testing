@@ -114,10 +114,26 @@ class FakeConn:
                 "espn_home_score": espn_home_score,
                 "espn_away_score": espn_away_score,
                 "league": league,
+                # DB default 0 until a whale trade or the backfill writes them.
+                "whale_home_volume": Decimal(0),
+                "whale_away_volume": Decimal(0),
                 "created_at": self.created_at,
             }
             self._next_id += 1
             self._result = (self.events[ticker]["id"],)
+        elif sql.startswith("update kalshi_events set whale_home_volume = %s"):
+            # Backfill rewrite: both totals set from the recomputed sums.
+            home, away, row_id = params
+            row = next(r for r in self.events.values() if r["id"] == row_id)
+            row.update(whale_home_volume=home, whale_away_volume=away)
+        elif sql.startswith("update kalshi_events set whale_home_volume = whale_home_volume"):
+            amount, row_id = params
+            row = next(r for r in self.events.values() if r["id"] == row_id)
+            row["whale_home_volume"] += amount
+        elif sql.startswith("update kalshi_events set whale_away_volume = whale_away_volume"):
+            amount, row_id = params
+            row = next(r for r in self.events.values() if r["id"] == row_id)
+            row["whale_away_volume"] += amount
         elif sql.startswith("update kalshi_events set espn_status"):
             espn_status, espn_end, row_id = params
             row = next(r for r in self.events.values() if r["id"] == row_id)
@@ -174,10 +190,28 @@ class FakeConn:
                     row["title"],
                     row["close_time"],
                 )
-        elif sql.startswith("select id from kalshi_markets"):
+        elif sql.startswith("select id, event_id from kalshi_markets"):
             row = self.markets.get(params[0])
             if row is not None:
-                self._result = (row["id"],)
+                self._result = (row["id"], row.get("event_id"))
+        elif sql.startswith("select id from kalshi_events"):
+            # Backfill: every event id, so trade-less events get zeroed too.
+            self._result = [(row["id"],) for row in self.events.values()]
+        elif sql.startswith("select t.market_ticker"):
+            # Backfill: all whale trades left-joined to their market's event.
+            markets_by_id = {m["id"]: m for m in self.markets.values()}
+            self._result = [
+                (
+                    trade["market_ticker"],
+                    trade["taker_outcome_side"],
+                    trade["count_fp"],
+                    trade["price_dollars"],
+                    trade["is_block_trade"],
+                    trade["ts_ms"],
+                    markets_by_id.get(trade["kalshi_market_id"], {}).get("event_id"),
+                )
+                for trade in self.whale_trades
+            ]
         elif sql.startswith("select event_ticker from kalshi_events"):
             # Live-poll eligibility: started (non-null start at/before the
             # cutoff) and not yet final (null end time).
@@ -1006,6 +1040,113 @@ def test_insert_whale_trade_without_a_matching_market_returns_none(
     }
     assert persistence.insert_whale_trade(conn, trade, side_price_dollars(trade)) is None
     assert "MKT-UNKNOWN" in capsys.readouterr().err
+
+
+# --- insert_whale_trade: per-event whale volume aggregates (HIP-75) ---
+
+
+def _seed_event_with_market(
+    conn: FakeConn, market_ticker: str, event_ticker: str = "KXNBAGAME-26NOV24BOSMIA"
+) -> int:
+    """Persist one event (away BOS, home MIA) and one market under it."""
+    event_id = persistence.upsert_event(conn, _event_record(event_ticker=event_ticker))
+    persistence.upsert_market(conn, event_id, MarketRecord(market_ticker, "t", None))
+    return event_id
+
+
+def _aggregate_trade(market_ticker: str, side: str, count_fp: str = "3000") -> dict:
+    return {
+        "market_ticker": market_ticker,
+        "taker_outcome_side": side,
+        "taker_book_side": "yes",
+        "count_fp": count_fp,
+        "is_block_trade": False,
+        "ts_ms": 1732492800000,
+    }
+
+
+def test_whale_yes_on_home_adds_notional_to_the_home_total() -> None:
+    """AC: taker YES on the home market adds contracts x raw price to the
+    home total; the away total stays 0."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-MIA")  # YES code MIA = home
+    trade = _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-MIA", "yes")
+    persistence.insert_whale_trade(conn, trade, Decimal("0.89"))
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["whale_home_volume"] == Decimal("2670.00")  # 3000 x $0.89
+    assert row["whale_away_volume"] == Decimal("0")
+
+
+def test_whale_yes_on_away_adds_notional_to_the_away_total() -> None:
+    """AC: taker YES on the away market adds contracts x raw price to the
+    away total. The count is fractional so a float round-trip (which would
+    give 2670.4449999999994...) cannot pass."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-BOS")  # YES code BOS = away
+    trade = _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-BOS", "yes", count_fp="3000.5")
+    persistence.insert_whale_trade(conn, trade, Decimal("0.89"))
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["whale_away_volume"] == Decimal("2670.445")  # 3000.5 x $0.89, exact Decimal
+    assert row["whale_home_volume"] == Decimal("0")
+
+
+def test_whale_no_on_home_adds_notional_to_the_away_total_at_the_raw_price() -> None:
+    """AC: taker NO on the home market adds contracts x raw price to the AWAY
+    total — the side flips, the price never does (no 1 - p complement)."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-MIA")  # YES code MIA = home
+    trade = _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-MIA", "no")
+    persistence.insert_whale_trade(conn, trade, Decimal("0.37"))
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["whale_away_volume"] == Decimal("1110.00")  # 3000 x $0.37 raw, never $0.63
+    assert row["whale_home_volume"] == Decimal("0")
+
+
+def test_whale_no_on_away_adds_notional_to_the_home_total_at_the_raw_price() -> None:
+    """AC: taker NO on the away market adds contracts x raw price to the HOME
+    total — the second NO-flip direction, same raw-price rule."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-BOS")  # YES code BOS = away
+    trade = _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-BOS", "no")
+    persistence.insert_whale_trade(conn, trade, Decimal("0.37"))
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["whale_home_volume"] == Decimal("1110.00")  # 3000 x $0.37 raw, never $0.63
+    assert row["whale_away_volume"] == Decimal("0")
+
+
+def test_aggregate_update_follows_the_trade_insert_on_the_same_connection() -> None:
+    """AC: the trade row and the aggregate update are issued on the same
+    connection, insert first, so the caller's single commit covers both."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-BOS")
+    conn.statements.clear()
+    persistence.insert_whale_trade(
+        conn, _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-BOS", "yes"), Decimal("0.89")
+    )
+    writes = [
+        s for s in conn.statements if s.startswith(("insert into whale_trades", "update kalshi"))
+    ]
+    assert len(writes) == 2
+    assert writes[0].startswith("insert into whale_trades")
+    assert writes[1].startswith("update kalshi_events set whale_away_volume")
+
+
+def test_unparseable_ticker_still_inserts_the_trade_but_skips_the_aggregate(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """A trade whose ticker fails normalization still persists its row (the
+    insert-succeeds/broadcast-skips behavior); only the aggregate update is
+    skipped, with a warning naming the market on stderr."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "MKT-AAA")
+    conn.statements.clear()
+    row_id = persistence.insert_whale_trade(
+        conn, _aggregate_trade("MKT-AAA", "yes"), Decimal("0.89")
+    )
+    assert isinstance(row_id, int)
+    assert len(conn.whale_trades) == 1  # the trade row persists
+    assert conn.writes("kalshi_events") == []  # only the aggregate is skipped
+    assert "MKT-AAA" in capsys.readouterr().err
 
 
 # --- normalize_whale_trade: the yes-normalized broadcast payload (HIP-57) ---
