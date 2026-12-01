@@ -23,6 +23,9 @@ import {
   normalizeWhaleTrade,
   type WhaleTradeRow,
 } from "../whale-trades/handler.ts";
+// Re-exported so index.ts can import it from THIS module (the whale-trades
+// function owns the fail-closed CORS logic; both functions share it).
+export { corsHeaders };
 
 // Kalshi event tickers: series code + hyphenated game segment(s), e.g.
 // KXNBAGAME-26NOV24BOSMIA. Anything else is a 400, never queried.
