@@ -137,6 +137,34 @@ const fmtFull = (n: number) => `$${n.toLocaleString('en-US')}`;
 // digits, trailing zeros included (12.5 -> "12.50", zero trades -> "0.00").
 const fmtVol = (n: number) => n.toFixed(2);
 const fmtPrice = (c: number) => `${c}¢`;
+
+// HIP-86: ordinal day suffix (1st, 2nd, 3rd, 21st, ... with 11th/12th/13th
+// as the teens exception) and the game start formatted in US Eastern Time —
+// pinned timezone so every viewer sees the same ET string regardless of
+// device timezone (EST/EDT handled by Intl automatically). formatToParts is
+// required to assemble "Tuesday, Dec 1st, 7:00pm" (lowercase, no space).
+function ordinal(d: number): string {
+  if (d % 100 >= 11 && d % 100 <= 13) return 'th';
+  switch (d % 10) {
+    case 1: return 'st';
+    case 2: return 'nd';
+    case 3: return 'rd';
+    default: return 'th';
+  }
+}
+const fmtETStart = (ts: number): string => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).formatToParts(ts);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('weekday')}, ${get('month')} ${get('day')}${ordinal(Number(get('day')))}, ${get('hour')}:${get('minute')}${get('dayPeriod').toLowerCase()}`;
+};
 // ESPN period numbering, both leagues: 1–4 regulation quarters, 5+ overtime.
 const fmtPeriod = (p: number) => (p <= 4 ? `Q${p}` : p === 5 ? 'OT' : `${p - 4}OT`);
 
@@ -600,6 +628,10 @@ function GameRow({
                 <span>
                   WHALE TAPE — <b className="ws-c-away">{game.away}</b> vs{' '}
                   <b className="ws-c-home">{game.home}</b>
+                  {/* HIP-86: ET start-time parenthetical; NaN from an
+                      unparseable espn_start_ts renders matchup-only — never
+                      "Invalid Date" or an empty "()". */}
+                  {Number.isFinite(game.scheduledStart) && ` (${fmtETStart(game.scheduledStart)})`}
                 </span>
                 <span className="ws-legend">
                   <span className="lg lg-away" /> {game.away} (away)
