@@ -1,7 +1,7 @@
 'use client';
 
 // WhaleSonar mockup (HIP-42 v2) — full interactive UI in one client page.
-// Data: NBA/NFL league tabs load real kalshi_events rows via the
+// Data: NBA/NFL/CFB league tabs load real kalshi_events rows via the
 // kalshi-events edge function (HIP-60); per-game home/away whale volume is
 // real (HIP-77: the events' stored whale volume columns, served rounded to
 // 2dp) and the per-trade whale tape is real too (HIP-81: fetched per event
@@ -26,7 +26,7 @@ import { leagueFromTicker } from '@/lib/ticker-league';
 
 /* ================= types ================= */
 
-type League = 'NBA' | 'NFL';
+type League = 'NBA' | 'NFL' | 'CFB';
 type GameStatus = 'scheduled' | 'live' | 'final';
 type Side = 'away' | 'home';
 
@@ -701,6 +701,7 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
   const [counts, setCounts] = useState<Record<League, LeagueCounts>>({
     NBA: { active: 0, live: 0 },
     NFL: { active: 0, live: 0 },
+    CFB: { active: 0, live: 0 },
   });
   useEffect(() => {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -713,7 +714,9 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
     fetchLeagueCounts(supabaseUrl, anonKey)
       .then((data) => {
         if (cancelled) return;
-        setCounts(data);
+        // Merge over the defaults: a not-yet-redeployed league-counts
+        // function (no CFB key) must not blank the CFB card's counts.
+        setCounts((prev) => ({ ...prev, ...data }));
       })
       .catch((err) => {
         console.error('league counts fetch failed — cards show 0 ACTIVE / 0 LIVE', err);
@@ -755,6 +758,19 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
               <span className="ws-count">{`${counts.NFL.active} ACTIVE`}</span>
               <span className={`ws-count${counts.NFL.live ? ' live' : ''}`}>
                 {counts.NFL.live ? `${counts.NFL.live} LIVE` : '0 LIVE'}
+              </span>
+            </span>
+          </span>
+          <span className="ws-card-sub">Moneyline</span>
+          {Ic.arrow}
+        </button>
+        <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'CFB' })}>
+          <span className="ws-card-top">
+            <span className="ws-card-title">CFB</span>
+            <span className="ws-card-counts">
+              <span className="ws-count">{`${counts.CFB.active} ACTIVE`}</span>
+              <span className={`ws-count${counts.CFB.live ? ' live' : ''}`}>
+                {counts.CFB.live ? `${counts.CFB.live} LIVE` : '0 LIVE'}
               </span>
             </span>
           </span>
@@ -1285,8 +1301,11 @@ export default function App() {
     // actually rendered.
     const params = new URLSearchParams(window.location.search);
     const leagueParam = params.get('league')?.toLowerCase();
-    if (leagueParam === 'nba' || leagueParam === 'nfl') {
-      setView({ kind: 'league', league: leagueParam === 'nba' ? 'NBA' : 'NFL' });
+    if (leagueParam === 'nba' || leagueParam === 'nfl' || leagueParam === 'cfb') {
+      setView({
+        kind: 'league',
+        league: leagueParam === 'nba' ? 'NBA' : leagueParam === 'nfl' ? 'NFL' : 'CFB',
+      });
     }
     const tabParam = params.get('tab');
     if (tabParam === 'active' || tabParam === 'finished') setTab(tabParam);
@@ -1403,6 +1422,7 @@ export default function App() {
         </button>
         {leagueNav('NBA')}
         {leagueNav('NFL')}
+        {leagueNav('CFB')}
       </>
     );
   }
@@ -1507,6 +1527,9 @@ export default function App() {
         </button>
         <button className={view.kind === 'league' && view.league === 'NFL' ? 'active' : ''} onClick={() => goLeague({ kind: 'league', league: 'NFL' })}>
           NFL
+        </button>
+        <button className={view.kind === 'league' && view.league === 'CFB' ? 'active' : ''} onClick={() => goLeague({ kind: 'league', league: 'CFB' })}>
+          CFB
         </button>
         <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
           Settings

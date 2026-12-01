@@ -26,7 +26,7 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const LEAGUES = ["NBA", "NFL"] as const;
+const LEAGUES = ["NBA", "NFL", "CFB"] as const;
 type League = (typeof LEAGUES)[number];
 
 type LeagueCounts = Record<League, { active: number; live: number }>;

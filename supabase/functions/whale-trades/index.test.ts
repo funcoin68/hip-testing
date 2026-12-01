@@ -88,6 +88,22 @@ Deno.test("normalize: side=no on a home YES code complements to away", () => {
   }
 });
 
+Deno.test("normalize: CFB market tickers normalize yes and no sides (HIP-88)", () => {
+  const yes = normalizeWhaleTrade(row({ market_ticker: "KXNCAAFGAME-26DEC05TEXUGA-TEX" }));
+  if (yes.away !== "TEX" || yes.home !== "UGA" || yes.outcome !== "TEX") {
+    throw new Error(`expected TEX@UGA outcome TEX, got ${JSON.stringify(yes)}`);
+  }
+  if (yes.price !== 0.89) {
+    throw new Error(`expected the raw taker-side price 0.89, got ${yes.price}`);
+  }
+  const no = normalizeWhaleTrade(
+    row({ market_ticker: "KXNCAAFGAME-26DEC05NAUSDAK-SDAK", taker_outcome_side: "no" }),
+  );
+  if (no.away !== "NAU" || no.home !== "SDAK" || no.outcome !== "NAU") {
+    throw new Error(`expected NAU@SDAK complement outcome NAU, got ${JSON.stringify(no)}`);
+  }
+});
+
 Deno.test("normalize: unparseable tickers and unknown sides raise, never guess", () => {
   const bad: Partial<WhaleTradeRow>[] = [
     { market_ticker: "MKT-AAA" }, // unknown series / no YES-code suffix

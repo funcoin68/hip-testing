@@ -1,4 +1,4 @@
-"""Supabase persistence for Kalshi events (NBA and NFL), markets, and whale trades.
+"""Supabase persistence for Kalshi events (NBA, NFL, CFB), markets, and whale trades.
 
 Configuration comes from ``SUPABASE_DB_URI`` (a libpq connection string
 without an embedded password) and ``SUPABASE_DB_PW``, loaded from the
@@ -36,6 +36,8 @@ from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 from kalshi_testing.nba_scanner import (
+    CFB,
+    NCAAF_SERIES_TICKER,
     NFL,
     NFL_SERIES_TICKER,
     SERIES_TICKER,
@@ -196,6 +198,8 @@ def normalize_whale_trade(trade: Mapping[str, Any], price_dollars: Decimal) -> d
         parsed = _parse_ticker_suffix(event_ticker)  # NBA: fixed 3+3 split
     elif series == NFL_SERIES_TICKER:
         parsed = _parse_ticker_suffix(event_ticker, NFL)  # NFL: known-code split
+    elif series == NCAAF_SERIES_TICKER:
+        parsed = _parse_ticker_suffix(event_ticker, CFB)  # CFB: known-code split
     else:
         raise ValueError(f"market ticker {market_ticker!r} has unknown series {series!r}")
     if parsed is None:

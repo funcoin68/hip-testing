@@ -1,4 +1,4 @@
-// League events feed (HIP-60): the NBA/NFL league tabs load real
+// League events feed (HIP-60): the NBA/NFL/CFB league tabs load real
 // kalshi_events rows through the kalshi-events edge function — never a
 // direct DB query from the web app. The function applies the tab rules
 // (active = espn_status != STATUS_FINAL; finished = STATUS_FINAL with a
@@ -37,7 +37,7 @@ export type LeagueTab = "active" | "finished";
 export async function fetchLeagueEvents(
   supabaseUrl: string,
   anonKey: string,
-  league: "NBA" | "NFL",
+  league: "NBA" | "NFL" | "CFB",
   tab: LeagueTab,
 ): Promise<KalshiEventItem[]> {
   const res = await fetch(
@@ -61,7 +61,7 @@ const cache = new Map<string, { rows: KalshiEventItem[]; fetchedAt: number }>();
 // `loading` (no spinner). Returns null — and evicts — once the entry is
 // older than the TTL.
 export function getCachedLeagueEvents(
-  league: "NBA" | "NFL",
+  league: "NBA" | "NFL" | "CFB",
   tab: LeagueTab,
 ): KalshiEventItem[] | null {
   const key = `${league}:${tab}`;
@@ -77,7 +77,7 @@ export function getCachedLeagueEvents(
 export async function fetchLeagueEventsCached(
   supabaseUrl: string,
   anonKey: string,
-  league: "NBA" | "NFL",
+  league: "NBA" | "NFL" | "CFB",
   tab: LeagueTab,
 ): Promise<KalshiEventItem[]> {
   const rows = await fetchLeagueEvents(supabaseUrl, anonKey, league, tab);

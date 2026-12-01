@@ -158,6 +158,19 @@ Deno.test("filterEvents: NFL tab excludes NBA-league and NULL-league rows", () =
   }
 });
 
+Deno.test("filterEvents: CFB tab returns only CFB-league rows (HIP-88)", () => {
+  const rows = [
+    row({ event_ticker: "CFB-ROW", league: "CFB" }),
+    row({ event_ticker: "NBA-ROW", league: "NBA" }),
+    row({ event_ticker: "NFL-ROW", league: "NFL" }),
+    row({ event_ticker: "NULL-ROW", league: null }),
+  ];
+  const tickers = filterEvents(rows, "CFB", "active", NOW).map((r) => r.event_ticker);
+  if (tickers.join(",") !== "CFB-ROW") {
+    throw new Error(`expected only CFB-ROW, got [${tickers.join(",")}]`);
+  }
+});
+
 Deno.test("filterEvents: finished tab also excludes other-league and NULL-league rows", () => {
   const finalRow = (ticker: string, league: string | null) =>
     row({

@@ -8,9 +8,10 @@
 // the console for a single unrecognized ticker.
 const warnedTickers = new Set<string>();
 
-export function leagueFromTicker(ticker: string): 'NBA' | 'NFL' | null {
+export function leagueFromTicker(ticker: string): 'NBA' | 'NFL' | 'CFB' | null {
   if (ticker.startsWith('KXNBA')) return 'NBA';
   if (ticker.startsWith('KXNFL')) return 'NFL';
+  if (ticker.startsWith('KXNCAAF')) return 'CFB';
   if (!warnedTickers.has(ticker)) {
     warnedTickers.add(ticker);
     console.warn('unrecognized market ticker, no league prefix:', ticker);

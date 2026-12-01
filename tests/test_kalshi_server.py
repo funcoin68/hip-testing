@@ -27,7 +27,7 @@ from test_persistence import FakeConn, _event_record
 
 import kalshi_testing  # noqa: F401  (ensures the original module object is restorable)
 from kalshi_testing import server
-from kalshi_testing.nba_scanner import NBA, NFL, EspnGame, EventRecord, MarketRecord
+from kalshi_testing.nba_scanner import CFB, NBA, NFL, EspnGame, EventRecord, MarketRecord
 from kalshi_testing.server import DEFAULT_WS_URL, main
 
 API_KEY_ID = "kalshi-test-key-id"
@@ -560,7 +560,7 @@ def test_scan_receives_the_configured_api_credentials(
 ) -> None:
     """HIP-23: _run authenticates the startup REST scan with the same
     configured credentials as the WebSocket handshake. HIP-34: the startup
-    scan runs once per league (NBA, NFL), each with those credentials."""
+    scan runs once per league (NBA, NFL, CFB), each with those credentials."""
     scan_calls: list = []
 
     def recording_scan(rest_url: str, now, api_key_id: str, private_key_pem: str, league) -> list:
@@ -578,6 +578,7 @@ def test_scan_receives_the_configured_api_credentials(
     assert scan_calls == [
         (server.DEFAULT_REST_URL, API_KEY_ID, PRIVATE_KEY, NBA),
         (server.DEFAULT_REST_URL, API_KEY_ID, PRIVATE_KEY, NFL),
+        (server.DEFAULT_REST_URL, API_KEY_ID, PRIVATE_KEY, CFB),
     ]
 
 
@@ -642,10 +643,13 @@ def test_rescan_failure_is_logged_and_loop_continues(
         [
             {"KXNBAGAME-EV1": ["MKT-A"]},  # startup: NBA
             {"KXNBAGAME-EV1": ["MKT-A"]},  # startup: NFL
+            {},  # startup: CFB
             RuntimeError("HTTP 503"),  # re-scan 1: NBA fails
             {"KXNBAGAME-EV1": ["MKT-A"]},  # re-scan 1: NFL
+            {},  # re-scan 1: CFB
             {"KXNBAGAME-EV1": ["MKT-A", "MKT-B"]},  # re-scan 2: NBA recovers
             {"KXNBAGAME-EV1": ["MKT-A", "MKT-B"]},  # re-scan 2: NFL
+            {},  # re-scan 2: CFB
         ]
     )
 
@@ -688,8 +692,10 @@ def test_rescan_subscribes_new_markets_and_unsubscribes_stale(
         [
             {"E": ["MKT-A", "MKT-B"]},  # startup: NBA
             {},  # startup: NFL
+            {},  # startup: CFB
             {"E": ["MKT-B", "MKT-C"]},  # re-scan: NBA
             {},  # re-scan: NFL
+            {},  # re-scan: CFB
         ]
     )
     confirmations = (
@@ -1334,7 +1340,7 @@ def test_non_sampled_trade_prints_no_raw_payload_but_whale_still_alerts(
     assert len(conn.whale_trades) == 1  # persistence unchanged by sampling
 
 
-# --- HIP-34: per-league scans (NBA + NFL) ---
+# --- HIP-34: per-league scans (NBA + NFL + CFB) ---
 
 
 def _league_record(event_ticker: str, url: str, market_ticker: str, title: str) -> EventRecord:
@@ -1350,11 +1356,11 @@ def _league_record(event_ticker: str, url: str, market_ticker: str, title: str) 
     )
 
 
-def test_scan_covers_both_leagues_and_combines_their_records(
+def test_scan_covers_all_leagues_and_combines_their_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AC: every scan discovers NBA and NFL events; records from both leagues
-    are persisted to Supabase and subscribed on the WebSocket."""
+    """AC: every scan discovers NBA, NFL, and CFB events; records from every
+    league are persisted to Supabase and subscribed on the WebSocket."""
     conn = FakeConn()
     nba_record = _league_record(
         "KXNBAGAME-26NOV24BOSMIA",
@@ -1368,12 +1374,23 @@ def test_scan_covers_both_leagues_and_combines_their_records(
         "M-NFL",
         "Buffalo Bills at Miami Dolphins",
     )
+    cfb_record = _league_record(
+        "KXNCAAFGAME-26DEC05TEXUGA",
+        "https://kalshi.com/markets/kxncaafgame/kxncaafgame-26dec05texuga",
+        "M-CFB",
+        "Texas vs Georgia",
+    )
+    records_by_league = {
+        NBA.name: [nba_record],
+        NFL.name: [nfl_record],
+        CFB.name: [cfb_record],
+    }
     leagues_seen: list = []
 
     def fake_scan(rest_url: str, now, *credentials):
         league = credentials[-1]
         leagues_seen.append(league)
-        return [nba_record] if league is NBA else [nfl_record]
+        return records_by_league[league.name]
 
     ws = _RecordingWs()
     monkeypatch.setattr(server, "discover_events", fake_scan)
@@ -1384,14 +1401,19 @@ def test_scan_covers_both_leagues_and_combines_their_records(
     _set_credentials(monkeypatch)
     rc = main()
     assert rc == 0
-    assert leagues_seen == [NBA, NFL]  # one startup scan per league
-    assert set(conn.events) == {"KXNBAGAME-26NOV24BOSMIA", "KXNFLGAME-26NOV24BUFMIA"}
+    assert leagues_seen == [NBA, NFL, CFB]  # one startup scan per league
+    assert set(conn.events) == {
+        "KXNBAGAME-26NOV24BOSMIA",
+        "KXNFLGAME-26NOV24BUFMIA",
+        "KXNCAAFGAME-26DEC05TEXUGA",
+    }
     assert conn.events["KXNFLGAME-26NOV24BUFMIA"]["url"] == (
         "https://kalshi.com/markets/kxnflgame/kxnflgame-26nov24bufmia"
     )
+    assert conn.events["KXNCAAFGAME-26DEC05TEXUGA"]["league"] == "CFB"
     frames = [json.loads(frame) for frame in ws.sent]
     subscribed = sorted(f["params"]["market_tickers"][0] for f in frames if f["cmd"] == "subscribe")
-    assert subscribed == ["M-NBA", "M-NFL"]
+    assert subscribed == ["M-CFB", "M-NBA", "M-NFL"]
 
 
 def test_one_leagues_scan_failure_never_suppresses_the_other(
@@ -1411,7 +1433,7 @@ def test_one_leagues_scan_failure_never_suppresses_the_other(
     def fake_scan(rest_url: str, now, *credentials):
         if credentials[-1] is NBA:
             raise RuntimeError("Kalshi REST request for series KXNBAGAME failed: HTTP 500")
-        return [nfl_record]
+        return [nfl_record] if credentials[-1] is NFL else []
 
     ws = _RecordingWs()
     monkeypatch.setattr(server, "discover_events", fake_scan)
@@ -1425,6 +1447,7 @@ def test_one_leagues_scan_failure_never_suppresses_the_other(
     assert rc == 0
     assert "NBA market scan failed" in captured.err
     assert "NFL market scan failed" not in captured.err
+    assert "CFB market scan failed" not in captured.err
     assert "KXNFLGAME-26NOV24BUFMIA" in conn.events
     frames = [json.loads(frame) for frame in ws.sent]
     subscribed = [f["params"]["market_tickers"][0] for f in frames if f["cmd"] == "subscribe"]
@@ -1674,19 +1697,20 @@ def test_live_state_poll_cadence_beats_sixty_seconds() -> None:
 
 
 @pytest.mark.parametrize(
-    ("ticker", "league_name"),
+    ("ticker", "league_name", "espn_pair"),
     [
-        ("KXNBAGAME-26NOV30DENDET", "NBA"),
-        ("KXNFLGAME-26NOV30DENDET", "NFL"),
+        ("KXNBAGAME-26NOV30DENDET", "NBA", frozenset({"DEN", "DET"})),
+        ("KXNFLGAME-26NOV30DENDET", "NFL", frozenset({"DEN", "DET"})),
+        ("KXNCAAFGAME-26NOV30TEXUGA", "CFB", frozenset({"TEX", "UGA"})),
     ],
-    ids=["nba", "nfl"],
+    ids=["nba", "nfl", "cfb"],
 )
 def test_live_state_poll_persists_live_status_period_clock_and_scores(
-    monkeypatch: pytest.MonkeyPatch, ticker: str, league_name: str
+    monkeypatch: pytest.MonkeyPatch, ticker: str, league_name: str, espn_pair: frozenset
 ) -> None:
     """AC: after one poll pass, an in-progress game's row carries non-null
     live status, period, time remaining, and home/away scores matching the
-    (mocked) ESPN payload — for both leagues."""
+    (mocked) ESPN payload — for every league."""
     conn = FakeConn()
     _seed_live_event(conn, ticker)
     gate = asyncio.Event()
@@ -1697,7 +1721,7 @@ def test_live_state_poll_persists_live_status_period_clock_and_scores(
     def fake_fetch_espn_games(now, league, days):
         fetch_calls.append((league.name, days))
         return {
-            (date(2026, 11, 30), frozenset({"DEN", "DET"})): EspnGame(
+            (date(2026, 11, 30), espn_pair): EspnGame(
                 start_ts="2026-11-30T23:00:00+00:00",
                 status="STATUS_IN_PROGRESS",
                 completed=False,
