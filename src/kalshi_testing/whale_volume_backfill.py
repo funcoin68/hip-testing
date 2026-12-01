@@ -85,8 +85,11 @@ def backfill_whale_volumes(conn) -> dict[str, int]:
     zero = {"home": Decimal(0), "away": Decimal(0)}
     for event_id in event_ids:
         event_totals = totals.get(event_id, zero)
+        # Same 2dp half-up invariant as the live write path (HIP-77):
+        # round(numeric, 2) is half-away-from-zero; totals are non-negative.
         conn.execute(
-            "update kalshi_events set whale_home_volume = %s, whale_away_volume = %s where id = %s",
+            "update kalshi_events set whale_home_volume = round(%s, 2), "
+            "whale_away_volume = round(%s, 2) where id = %s",
             (event_totals["home"], event_totals["away"], event_id),
         )
     for ticker in unmatched:

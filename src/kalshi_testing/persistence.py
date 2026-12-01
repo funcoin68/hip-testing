@@ -501,7 +501,9 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
     picks the side — taker YES adds to that outcome's total, taker NO flips
     to the complement — and ``count_fp * price_dollars`` (Decimal, never the
     float ``notional_dollars``) is added to that event column at the raw
-    taker-side price. A ticker that fails normalization still keeps its
+    taker-side price, with the running total rounded to 2 decimal places
+    half-up by Postgres ``round(numeric, 2)`` (HIP-77: 0.005 -> 0.01,
+    123.456 -> 123.46). A ticker that fails normalization still keeps its
     inserted row; only the aggregate is skipped, with a stderr warning.
     """
     # Touch every trade field up front: a missing field raises KeyError
@@ -553,7 +555,7 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
         "whale_home_volume" if normalized["outcome"] == normalized["home"] else "whale_away_volume"
     )
     conn.execute(
-        f"update kalshi_events set {column} = {column} + %s where id = %s",
+        f"update kalshi_events set {column} = round({column} + %s, 2) where id = %s",
         (count_fp * price_dollars, market[1]),
     )
     return inserted[0]

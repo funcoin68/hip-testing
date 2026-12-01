@@ -19,6 +19,10 @@ export interface KalshiEventItem {
   espn_time_remaining: string | null;
   espn_home_score: number | null;
   espn_away_score: number | null;
+  // HIP-77: real per-game whale volume (USD notional), served rounded to at
+  // most 2 decimals; an event with no whale trades serves 0.
+  whale_home_volume: number;
+  whale_away_volume: number;
 }
 
 export type LeagueTab = "active" | "finished";

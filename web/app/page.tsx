@@ -2,8 +2,10 @@
 
 // WhaleSonar mockup (HIP-42 v2) — full interactive UI in one client page.
 // Data: NBA/NFL league tabs load real kalshi_events rows via the
-// kalshi-events edge function (HIP-60); whale volume per game remains
-// deterministic mock data (seeded PRNG) with no aggregation. Auth: real
+// kalshi-events edge function (HIP-60); per-game home/away whale volume is
+// real (HIP-77: the events' stored whale volume columns, served rounded to
+// 2dp) while the per-trade tape remains deterministic mock data (seeded
+// PRNG). Auth: real
 // Google OAuth (HIP-49) — sign-in starts at the app's own /auth/google
 // route; Google redirects back to /auth/callback, which mints the session
 // cookie (httpOnly), read via /api/me and cleared via /api/logout.
@@ -45,6 +47,10 @@ interface Game {
   awayScore?: number;
   homeScore?: number;
   kalshiUrl: string;
+  // HIP-77: real per-game whale volume (USD notional) from the
+  // kalshi-events response; 0 for an event with no whale trades.
+  whaleHomeVolume: number;
+  whaleAwayVolume: number;
   trades: WhaleTrade[];
 }
 
@@ -108,8 +114,10 @@ function generateTrades(key: string, w0: number, sched: number, w1: number): Wha
 // Map a kalshi_events row (via the kalshi-events edge function) onto the
 // existing Game shape. Live state (HIP-69: period, clock, scores) is set
 // only when the row carries it — NULL before tipoff or when ESPN omits a
-// field — so the card never renders placeholder values. Whale trades stay
-// mocked, keyed by event_ticker and anchored to the real scheduled start.
+// field — so the card never renders placeholder values. Per-game home/away
+// whale volume comes from the row's stored columns (HIP-77); the whale tape
+// itself stays mocked, keyed by event_ticker and anchored to the real
+// scheduled start.
 function rowToGame(row: KalshiEventItem, league: League): Game {
   const scheduledStart = Date.parse(row.espn_start_ts);
   const status: GameStatus =
@@ -130,6 +138,8 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
     kalshiUrl:
       row.url ??
       `https://kalshi.com/markets/${league.toLowerCase()}/${row.event_ticker.toLowerCase()}`,
+    whaleHomeVolume: row.whale_home_volume,
+    whaleAwayVolume: row.whale_away_volume,
     trades: generateTrades(row.event_ticker, scheduledStart - 6 * HOUR, scheduledStart, w1),
   };
   if (row.espn_period !== null) game.period = row.espn_period;
@@ -165,6 +175,9 @@ const fmtDay = (ts: number) =>
 const fmtMoney = (n: number) =>
   n >= 1e6 ? `$${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `$${(n / 1e3).toFixed(1)}K` : `$${n}`;
 const fmtFull = (n: number) => `$${n.toLocaleString('en-US')}`;
+// HIP-77: per-game whale volume always renders with exactly 2 decimal
+// digits, trailing zeros included (12.5 -> "12.50", zero trades -> "0.00").
+const fmtVol = (n: number) => n.toFixed(2);
 const fmtPrice = (c: number) => `${c}¢`;
 // ESPN period numbering, both leagues: 1–4 regulation quarters, 5+ overtime.
 const fmtPeriod = (p: number) => (p <= 4 ? `Q${p}` : p === 5 ? 'OT' : `${p - 4}OT`);
@@ -513,14 +526,17 @@ function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
 
 function GameRow({ game, open, onToggle }: { game: Game; open: boolean; onToggle: () => void }) {
   const s = tradeStats(game);
-  const tot = s.aw + s.hm || 1;
+  // HIP-77: the volume split bar and number render the real per-game whale
+  // volume from the kalshi-events response, not the mocked tape. A game
+  // with zero whale trades is 0/0 — bar sides 0%, number "0.00".
+  const tot = game.whaleHomeVolume + game.whaleAwayVolume;
   return (
     <div className={`ws-gamerow${open ? ' open' : ''}`}>
       <button
         className="ws-gbtn"
         onClick={onToggle}
         aria-expanded={open}
-        aria-label={`${game.away} at ${game.home}, ${fmtFull(tot)} whale volume`}
+        aria-label={`${game.away} at ${game.home}, ${fmtVol(game.whaleAwayVolume)} away / ${fmtVol(game.whaleHomeVolume)} home whale volume`}
       >
         <span className="ws-gstate">
           <span className={`ws-badge ws-badge-${game.status}`}>
@@ -559,10 +575,16 @@ function GameRow({ game, open, onToggle }: { game: Game; open: boolean; onToggle
         </span>
         <span className="ws-gvol">
           <span className="ws-volsplit">
-            <span className="ws-volaway" style={{ width: `${(s.aw / tot) * 100}%` }} />
-            <span className="ws-volhome" style={{ width: `${(s.hm / tot) * 100}%` }} />
+            <span
+              className="ws-volaway"
+              style={{ width: `${tot === 0 ? 0 : (game.whaleAwayVolume / tot) * 100}%` }}
+            />
+            <span
+              className="ws-volhome"
+              style={{ width: `${tot === 0 ? 0 : (game.whaleHomeVolume / tot) * 100}%` }}
+            />
           </span>
-          <span className="ws-volnum">{fmtFull(tot)}</span>
+          <span className="ws-volnum">{fmtVol(tot)}</span>
         </span>
         <span className="ws-gend">
           <a
