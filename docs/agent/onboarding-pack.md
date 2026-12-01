@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: 254d1fa · generated: 2026-11-30 · pack owner: funcoin68 -->
+<!-- source commit: 94d313a · generated: 2026-12-01 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -22,7 +22,7 @@ BASIC_AUTH_PASSWORD) live in the Vercel dashboard only — never in the repo.
 ## 1. Module map
 - `src/kalshi_testing/` (6 files) — Application code — kalshi_testing (Python). __init__.py, auth.py, espn_backfill.py, nba_scanner.py, persistence.py, server.py
 - `src/lighter_testing/` (6 files) — Application code — lighter_testing (Python). __init__.py, api_keys.py, client.py, markets.py, order_debug.py, orders.py
-- `web/` (19 files) — Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated. .env.example, .gitignore, eslint.config.mjs, globals.css, kalshi-events.ts, layout.tsx, league-counts.ts, middleware.ts … (+11)
+- `web/` (20 files) — Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated. .env.example, .gitignore, eslint.config.mjs, globals.css, kalshi-events.ts, layout.tsx, league-counts.ts, middleware.ts … (+12)
 - `supabase/` (30 files) — Supabase persistence layer — config.toml, migrations/, edge functions/ (wired refs in §3). .gitignore, 20261126000000_kalshi_events.sql, 20261126000100_kalshi_markets.sql, 20261127000000_whale_trades.sql, 20261127000001_kalshi_events_url.sql, 20261128000000_kalshi_markets_winning_side.sql, 20261129000000_whale_trades_kalshi_market_id.sql, 20261130000000_users_and_sessions.sql … (+22)
 - `tests/` (12 files) — pytest suite (mirrors src/). test_api_keys.py, test_client.py, test_dotenv_loading.py, test_espn_backfill.py, test_kalshi_auth.py, test_kalshi_server.py, test_markets.py, test_nba_scanner.py … (+4)
 - `scripts/` (33 files) — PIPELINE glue (stage 1-10) — not app code. _pipeline_lib.py, assemble_context.py, build_context_pack.py, build_outcome_record.py, build_review_packet.py, check_coverage_floor.py, check_diff_size.py, check_merge_eligibility.py … (+25)
@@ -90,16 +90,16 @@ Supabase Postgres is the persistence layer; there is no other database.
 
 ## 7. Hotspots & owners
 App code (most-changed first, last 90d — high churn = review carefully, keep tests close):
-- `src/kalshi_testing/server.py` — 29 commits
-- `src/kalshi_testing/nba_scanner.py` — 27 commits
+- `src/kalshi_testing/server.py` — 30 commits
+- `src/kalshi_testing/nba_scanner.py` — 28 commits
 - `tests/test_nba_scanner.py` — 24 commits
-- `tests/test_kalshi_server.py` — 21 commits
-- `web/app/page.tsx` — 18 commits
-- `src/kalshi_testing/persistence.py` — 13 commits
-- `tests/test_persistence.py` — 12 commits
+- `tests/test_kalshi_server.py` — 23 commits
+- `web/app/page.tsx` — 22 commits
+- `src/kalshi_testing/persistence.py` — 15 commits
+- `tests/test_persistence.py` — 14 commits
+- `web/app/globals.css` — 10 commits
 - `.env.example` — 9 commits
 - `supabase/config.toml` — 8 commits
-- `web/app/globals.css` — 8 commits
 - `supabase/functions/me/index.ts` — 7 commits
 - `src/lighter_testing/client.py` — 7 commits
 - `tests/test_client.py` — 7 commits
@@ -107,7 +107,7 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `pyproject.toml` — 6 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 18 commits
+- `docs/agent/onboarding-pack.md` — 19 commits
 - `.github/workflows/ci-pr-gates.yml` — 8 commits
 - `scripts/build_context_pack.py` — 5 commits
 - `.github/workflows/stage5-implement.yml` — 5 commits
@@ -116,6 +116,12 @@ Pipeline infrastructure (churn here = pipeline debugging, not app risk):
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-12-01 — feat(web): show period, clock, and live scores on active event cards
+- 2026-12-01 — feat(kalshi-events): serve ESPN live state (period, clock, scores) additively
+- 2026-12-01 — feat(kalshi): poll ESPN live state every 30s and persist to kalshi_events
+- 2026-12-01 — feat(web): bell icon + slide-in drawer for last 50 session whale trades
+- 2026-11-30 — agent: address review comments (round 1)
+- 2026-11-30 — chore: regenerate onboarding pack (2026-11-30)
 - 2026-11-30 — feat(kalshi-events): persist indexed league column and filter events API on it
 - 2026-11-30 — fix(web): start ticker marquee only once content overflows the row
 - 2026-11-30 — feat(web): wire NBA/NFL tabs to kalshi-events edge function
@@ -130,13 +136,7 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-11-30 — fix(me): log missing env var names, return 405 for non-GET methods
 - 2026-11-30 — agent: address review comments (round 1)
 - 2026-11-30 — feat(me): allowlist www.oddsbuddy.us CORS + Allow-Methods on preflight
-- 2026-11-30 — agent: address review comments (round 2)
-- 2026-11-30 — agent: address review comments (round 1)
-- 2026-11-30 — chore: regenerate onboarding pack (2026-11-30)
-- 2026-11-29 — fix: supabase-ci RLS smoke — CLI 3.x renamed status env output (ANON_KEY)
-- 2026-11-29 — fix(web): pin top ticker to one row and emit all price items
-- 2026-11-29 — chore: regenerate onboarding pack (2026-11-29)
-- (24 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
+- (15 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
 ## 9. Open risks / known debt
 - Vercel web app (`web/`) landed 2026-11-27; stage 9b's `vercel-prod` job stays
