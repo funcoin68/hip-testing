@@ -98,6 +98,19 @@ def test_backfill_corrects_a_drifted_stored_total(capsys: pytest.CaptureFixture)
     assert conn.events[NBA_EVENT]["whale_home_volume"] == Decimal("600.00")
 
 
+def test_backfill_rounds_recomputed_totals_to_2dp(capsys: pytest.CaptureFixture) -> None:
+    """AC (HIP-77): the backfill stores the same 2dp half-up totals as the
+    live write path — 3000.5 x $0.89 = 2670.445 is stored as 2670.45."""
+    conn = FakeConn()
+    _seed_event(conn, NBA_EVENT, NBA_HOME_MARKET)
+    _trade(conn, NBA_HOME_MARKET, "yes", "3000.5", "0.89")
+    # Simulate a pre-HIP-77 row: a stored total with more than 2 decimals.
+    conn.events[NBA_EVENT]["whale_home_volume"] = Decimal("2670.445")
+    whale_volume_backfill.backfill_whale_volumes(conn)
+    assert conn.events[NBA_EVENT]["whale_home_volume"] == Decimal("2670.45")
+    assert conn.events[NBA_EVENT]["whale_away_volume"] == Decimal(0)
+
+
 def test_backfill_zeroes_events_with_no_trades(capsys: pytest.CaptureFixture) -> None:
     """AC: an event with no whale trades is rewritten to 0/0, not left at a
     stale value."""

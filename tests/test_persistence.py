@@ -9,7 +9,7 @@ covered by the server tests via monkeypatch.
 
 import json
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 import pytest
 
@@ -25,6 +25,12 @@ from kalshi_testing.persistence import (
 )
 
 DB_ENV = {"SUPABASE_DB_URI": "postgresql://db.example.test:5432/postgres", "SUPABASE_DB_PW": "pw"}
+
+
+def _round2(value: Decimal) -> Decimal:
+    """Emulate Postgres ``round(numeric, 2)`` — half-away-from-zero, i.e.
+    half-up for these non-negative totals (HIP-77)."""
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class FakeConn:
@@ -121,19 +127,20 @@ class FakeConn:
             }
             self._next_id += 1
             self._result = (self.events[ticker]["id"],)
-        elif sql.startswith("update kalshi_events set whale_home_volume = %s"):
-            # Backfill rewrite: both totals set from the recomputed sums.
+        elif sql.startswith("update kalshi_events set whale_home_volume = round(%s, 2)"):
+            # Backfill rewrite: both totals set from the recomputed sums,
+            # rounded to 2dp by the statement itself (HIP-77).
             home, away, row_id = params
             row = next(r for r in self.events.values() if r["id"] == row_id)
-            row.update(whale_home_volume=home, whale_away_volume=away)
-        elif sql.startswith("update kalshi_events set whale_home_volume = whale_home_volume"):
+            row.update(whale_home_volume=_round2(home), whale_away_volume=_round2(away))
+        elif sql.startswith("update kalshi_events set whale_home_volume = round(whale_home_volume"):
             amount, row_id = params
             row = next(r for r in self.events.values() if r["id"] == row_id)
-            row["whale_home_volume"] += amount
-        elif sql.startswith("update kalshi_events set whale_away_volume = whale_away_volume"):
+            row["whale_home_volume"] = _round2(row["whale_home_volume"] + amount)
+        elif sql.startswith("update kalshi_events set whale_away_volume = round(whale_away_volume"):
             amount, row_id = params
             row = next(r for r in self.events.values() if r["id"] == row_id)
-            row["whale_away_volume"] += amount
+            row["whale_away_volume"] = _round2(row["whale_away_volume"] + amount)
         elif sql.startswith("update kalshi_events set espn_status"):
             espn_status, espn_end, row_id = params
             row = next(r for r in self.events.values() if r["id"] == row_id)
@@ -1079,14 +1086,15 @@ def test_whale_yes_on_home_adds_notional_to_the_home_total() -> None:
 
 def test_whale_yes_on_away_adds_notional_to_the_away_total() -> None:
     """AC: taker YES on the away market adds contracts x raw price to the
-    away total. The count is fractional so a float round-trip (which would
-    give 2670.4449999999994...) cannot pass."""
+    away total, rounded half-up to 2dp. The count is fractional so a float
+    round-trip (which would give 2670.4449999999994... -> 2670.44) cannot
+    pass."""
     conn = FakeConn()
     _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-BOS")  # YES code BOS = away
     trade = _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-BOS", "yes", count_fp="3000.5")
     persistence.insert_whale_trade(conn, trade, Decimal("0.89"))
     row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
-    assert row["whale_away_volume"] == Decimal("2670.445")  # 3000.5 x $0.89, exact Decimal
+    assert row["whale_away_volume"] == Decimal("2670.45")  # 3000.5 x $0.89 = 2670.445 -> half-up
     assert row["whale_home_volume"] == Decimal("0")
 
 
@@ -1112,6 +1120,57 @@ def test_whale_no_on_away_adds_notional_to_the_home_total_at_the_raw_price() -> 
     row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
     assert row["whale_home_volume"] == Decimal("1110.00")  # 3000 x $0.37 raw, never $0.63
     assert row["whale_away_volume"] == Decimal("0")
+
+
+def test_whale_volume_running_total_rounds_half_up_to_2dp() -> None:
+    """AC (HIP-77): the stored running total carries exactly 2 decimal
+    places, rounded half-up — a running total of 123.456 is stored as
+    123.46."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-MIA")
+    persistence.insert_whale_trade(
+        conn,
+        _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-MIA", "yes", count_fp="100"),
+        Decimal("1.00"),
+    )
+    persistence.insert_whale_trade(
+        conn,
+        _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-MIA", "yes", count_fp="23.456"),
+        Decimal("1.00"),
+    )
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["whale_home_volume"] == Decimal("123.46")  # 100 + 23.456 = 123.456 -> half-up
+    assert row["whale_away_volume"] == Decimal("0")
+
+
+def test_whale_volume_rounds_a_half_cent_up() -> None:
+    """AC (HIP-77): 0.005 rounds half-up to 0.01 — Postgres
+    round(numeric, 2) is half-away-from-zero, and these totals are
+    non-negative."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-MIA")
+    persistence.insert_whale_trade(
+        conn,
+        _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-MIA", "yes", count_fp="0.005"),
+        Decimal("1.00"),
+    )
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["whale_home_volume"] == Decimal("0.01")
+    assert row["whale_away_volume"] == Decimal("0")
+
+
+def test_whale_no_trade_flips_at_the_raw_price_then_rounds() -> None:
+    """AC (HIP-72 contract, unchanged): a taker NO trade still increments
+    the OPPOSITE outcome's bucket at the raw trade price; rounding applies
+    after normalization. 123.456 x $0.37 raw = 45.67872 -> away 45.68 (the
+    $0.63 complement would give 77.78 — the raw price is what lands)."""
+    conn = FakeConn()
+    _seed_event_with_market(conn, "KXNBAGAME-26NOV24BOSMIA-MIA")  # YES code MIA = home
+    trade = _aggregate_trade("KXNBAGAME-26NOV24BOSMIA-MIA", "no", count_fp="123.456")
+    persistence.insert_whale_trade(conn, trade, Decimal("0.37"))
+    row = conn.events["KXNBAGAME-26NOV24BOSMIA"]
+    assert row["whale_away_volume"] == Decimal("45.68")
+    assert row["whale_home_volume"] == Decimal("0")
 
 
 def test_aggregate_update_follows_the_trade_insert_on_the_same_connection() -> None:
