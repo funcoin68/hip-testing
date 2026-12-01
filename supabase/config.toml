@@ -54,3 +54,9 @@ verify_jwt = true
 # computed from anon-readable kalshi_events via RLS.
 [functions.league-counts]
 verify_jwt = true
+
+# /event-whale-trades: same posture as /whale-trades — anon key as Bearer,
+# per-event trades read from anon-readable whale_trades/kalshi_markets/
+# kalshi_events via RLS.
+[functions.event-whale-trades]
+verify_jwt = true
