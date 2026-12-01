@@ -8,7 +8,7 @@
 // route; Google redirects back to /auth/callback, which mints the session
 // cookie (httpOnly), read via /api/me and cleared via /api/logout.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchLeagueEventsCached, getCachedLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
@@ -511,15 +511,14 @@ function Ticker({ trades }: { trades: WhaleFeedItem[] }) {
 
 /* ================= GameRow (FR-3.2, FR-3.4) ================= */
 
-function GameRow({ game }: { game: Game }) {
-  const [open, setOpen] = useState(false);
+function GameRow({ game, open, onToggle }: { game: Game; open: boolean; onToggle: () => void }) {
   const s = tradeStats(game);
   const tot = s.aw + s.hm || 1;
   return (
     <div className={`ws-gamerow${open ? ' open' : ''}`}>
       <button
         className="ws-gbtn"
-        onClick={() => setOpen(!open)}
+        onClick={onToggle}
         aria-expanded={open}
         aria-label={`${game.away} at ${game.home}, ${fmtFull(tot)} whale volume`}
       >
@@ -695,11 +694,30 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
 
 /* ================= League (FR-2, FR-3) ================= */
 
-function LeagueView({ league }: { league: League }) {
-  const [tab, setTab] = useState<'active' | 'finished'>('active');
+function LeagueView({
+  league,
+  tab,
+  expandedGame,
+  pendingGame,
+  onTabChange,
+  onToggleGame,
+  onResolvePendingGame,
+}: {
+  league: League;
+  tab: 'active' | 'finished';
+  expandedGame: string | null;
+  pendingGame: string | null;
+  onTabChange: (tab: 'active' | 'finished') => void;
+  onToggleGame: (id: string | null) => void;
+  onResolvePendingGame: (ticker: string | null) => void;
+}) {
   const [games, setGames] = useState<Game[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Deep link (HIP-74): the ?game= ticker is validated against the first rows
+  // that arrive (cache or network). Captured at mount — LeagueView only
+  // mounts after App's parse effect has run, so the prop is already set.
+  const pendingGameRef = useRef(pendingGame);
 
   // Real kalshi_events rows via the kalshi-events edge function (HIP-60);
   // the function owns the active/finished rules, so a tab change refetches.
@@ -713,6 +731,15 @@ function LeagueView({ league }: { league: League }) {
       return;
     }
     let cancelled = false;
+    // Resolve the deep-linked game against the fetched rows: a ticker with no
+    // match is dropped silently — a stale share link is a normal fallback,
+    // not an error.
+    const resolvePendingGame = (rows: KalshiEventItem[]) => {
+      const pending = pendingGameRef.current;
+      if (!pending) return;
+      pendingGameRef.current = null;
+      onResolvePendingGame(rows.some((r) => r.event_ticker === pending) ? pending : null);
+    };
     // Cache hit (HIP-66): render the stored rows instantly — no fetch, no
     // spinner — and skip the network entirely inside the 30s window.
     const cached = getCachedLeagueEvents(league, tab);
@@ -720,6 +747,7 @@ function LeagueView({ league }: { league: League }) {
       setGames(cached.map((r) => rowToGame(r, league)));
       setLoading(false);
       setError(null);
+      resolvePendingGame(cached);
       return;
     }
     // Cache miss: clear the previous selection's rows immediately (AC1),
@@ -732,6 +760,7 @@ function LeagueView({ league }: { league: League }) {
         if (cancelled) return;
         setGames(rows.map((r) => rowToGame(r, league)));
         setLoading(false);
+        resolvePendingGame(rows);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -742,7 +771,7 @@ function LeagueView({ league }: { league: League }) {
     return () => {
       cancelled = true;
     };
-  }, [league, tab]);
+  }, [league, tab, onResolvePendingGame]);
 
   const list = games;
 
@@ -762,10 +791,10 @@ function LeagueView({ league }: { league: League }) {
         <span className="ws-timeago">Moneyline</span>
       </div>
       <div className="ws-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === 'active'} className={tab === 'active' ? 'active' : ''} onClick={() => setTab('active')}>
+        <button role="tab" aria-selected={tab === 'active'} className={tab === 'active' ? 'active' : ''} onClick={() => onTabChange('active')}>
           Active
         </button>
-        <button role="tab" aria-selected={tab === 'finished'} className={tab === 'finished' ? 'active' : ''} onClick={() => setTab('finished')}>
+        <button role="tab" aria-selected={tab === 'finished'} className={tab === 'finished' ? 'active' : ''} onClick={() => onTabChange('finished')}>
           Finished
         </button>
         {tab === 'finished' && <span className="ws-range-note">last 2 days only</span>}
@@ -785,7 +814,12 @@ function LeagueView({ league }: { league: League }) {
         <section key={grp.day} className="ws-daygroup">
           <h3 className="ws-dayhead">{grp.day}</h3>
           {grp.rows.map((g) => (
-            <GameRow key={g.id} game={g} />
+            <GameRow
+              key={g.id}
+              game={g}
+              open={expandedGame === g.id}
+              onToggle={() => onToggleGame(expandedGame === g.id ? null : g.id)}
+            />
           ))}
         </section>
       ))}
@@ -948,6 +982,14 @@ function WhaleHistoryDrawer({ trades, onClose }: { trades: WhaleFeedItem[]; onCl
 export default function App() {
   const [mounted, setMounted] = useState(false);
   const [view, setView] = useState<View>({ kind: 'home' });
+  // URL-worthy view state (HIP-74): league lives in `view`; tab and the
+  // expanded game (a kalshi event_ticker, i.e. Game.id) are lifted here from
+  // LeagueView/GameRow so the query string can mirror them.
+  const [tab, setTab] = useState<'active' | 'finished'>('active');
+  const [expandedGame, setExpandedGame] = useState<string | null>(null);
+  // Raw ?game= ticker from the URL, awaiting validation against fetched
+  // kalshi_events rows inside LeagueView.
+  const [pendingGame, setPendingGame] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [liveTrades, setLiveTrades] = useState<WhaleFeedItem[]>([]);
@@ -1028,6 +1070,19 @@ export default function App() {
 
   useEffect(() => {
     setMounted(true);
+    // Deep links (HIP-74): league/tab/game query params pick the initial
+    // view. Unknown values fall back to the default view with no error — the
+    // URL-sync effect below then rewrites the address bar to match what
+    // actually rendered.
+    const params = new URLSearchParams(window.location.search);
+    const leagueParam = params.get('league')?.toLowerCase();
+    if (leagueParam === 'nba' || leagueParam === 'nfl') {
+      setView({ kind: 'league', league: leagueParam === 'nba' ? 'NBA' : 'NFL' });
+    }
+    const tabParam = params.get('tab');
+    if (tabParam === 'active' || tabParam === 'finished') setTab(tabParam);
+    const gameParam = params.get('game');
+    if (gameParam) setPendingGame(gameParam);
     fetch('/api/me')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -1082,6 +1137,35 @@ export default function App() {
       });
   }, []);
 
+  // URL sync (HIP-74): the address bar mirrors league/tab/expanded-game via
+  // replaceState — no reload, no history entries (back/forward navigation
+  // through views is out of scope). The default view keeps a bare `/`, and
+  // settings stays out of the URL entirely. Gated on `mounted` so the parse
+  // effect above wins the first pass and the params aren't stripped early.
+  useEffect(() => {
+    if (!mounted || view.kind === 'settings') return;
+    const params = new URLSearchParams();
+    if (view.kind === 'league') {
+      params.set('league', view.league.toLowerCase());
+      if (tab !== 'active') params.set('tab', tab);
+      if (expandedGame) params.set('game', expandedGame);
+    }
+    const qs = params.toString();
+    window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname);
+  }, [mounted, view, tab, expandedGame]);
+
+  // LeagueView validates the deep-linked ?game= ticker against fetched rows
+  // and reports the outcome here: expand on a match, drop silently otherwise.
+  const resolvePendingGame = useCallback((ticker: string | null) => {
+    setExpandedGame(ticker);
+    setPendingGame(null);
+  }, []);
+
+  function changeTab(next: 'active' | 'finished') {
+    setTab(next);
+    setExpandedGame(null); // the expanded card belongs to the old tab's list
+  }
+
   function doSignOut() {
     fetch('/api/logout', { method: 'POST' }).catch(() => {});
     setUser(null);
@@ -1090,12 +1174,13 @@ export default function App() {
 
   function goLeague(v: View) {
     setView(v);
+    setExpandedGame(null); // the expanded card belongs to the previous list
   }
 
   const leagueNav = (lg: League) => (
     <button
       className={`ws-navbtn${view.kind === 'league' && view.league === lg ? ' active' : ''}`}
-      onClick={() => setView({ kind: 'league', league: lg })}
+      onClick={() => goLeague({ kind: 'league', league: lg })}
     >
       {lg}
     </button>
@@ -1166,7 +1251,17 @@ export default function App() {
           {nav()}
         </aside>
         {view.kind === 'home' && <HomeView goLeague={goLeague} />}
-        {view.kind === 'league' && <LeagueView league={view.league} />}
+        {view.kind === 'league' && (
+          <LeagueView
+            league={view.league}
+            tab={tab}
+            expandedGame={expandedGame}
+            pendingGame={pendingGame}
+            onTabChange={changeTab}
+            onToggleGame={setExpandedGame}
+            onResolvePendingGame={resolvePendingGame}
+          />
+        )}
         {view.kind === 'settings' && user && <SettingsView user={user} onSignOut={doSignOut} />}
         {view.kind === 'settings' && !user && (
           <main className="ws-main">
@@ -1184,10 +1279,10 @@ export default function App() {
         <button className={view.kind === 'home' ? 'active' : ''} onClick={() => setView({ kind: 'home' })}>
           Home
         </button>
-        <button className={view.kind === 'league' && view.league === 'NBA' ? 'active' : ''} onClick={() => setView({ kind: 'league', league: 'NBA' })}>
+        <button className={view.kind === 'league' && view.league === 'NBA' ? 'active' : ''} onClick={() => goLeague({ kind: 'league', league: 'NBA' })}>
           NBA
         </button>
-        <button className={view.kind === 'league' && view.league === 'NFL' ? 'active' : ''} onClick={() => setView({ kind: 'league', league: 'NFL' })}>
+        <button className={view.kind === 'league' && view.league === 'NFL' ? 'active' : ''} onClick={() => goLeague({ kind: 'league', league: 'NFL' })}>
           NFL
         </button>
         <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
