@@ -437,6 +437,51 @@ def set_winning_side(conn, market_ticker: str, side: str) -> None:
     )
 
 
+def fetch_live_event_tickers(conn, now: datetime) -> list[str]:
+    """Event tickers eligible for a live-state poll: scheduled start at or
+    before ``now`` and ``espn_end_ts`` still NULL (not yet final).
+
+    One query over the whole table: a NULL ``espn_start_ts`` (no ESPN match)
+    is never eligible — the same rule result polling applies — and a row
+    whose end time is set is frozen, so it is never re-polled.
+    """
+    rows = conn.execute(
+        "select event_ticker from kalshi_events "
+        "where espn_start_ts is not null and espn_start_ts <= %s and espn_end_ts is null",
+        (now,),
+    ).fetchall()
+    return [row[0] for row in rows]
+
+
+def update_event_live_state(
+    conn,
+    event_ticker: str,
+    *,
+    status: str,
+    end_ts: str | None,
+    period: int | None,
+    clock: str | None,
+    home_score: int | None,
+    away_score: int | None,
+) -> None:
+    """Overwrite one live event's ESPN state: status, period, display clock,
+    both scores, and the end time once the game is final.
+
+    Deliberately separate from ``upsert_event`` (like ``set_winning_side``):
+    the read-compare-write ingestion path never interacts with this writer.
+    The ``espn_end_ts is null`` guard is the DB-level enforcement of the
+    first-seen-completed rule: once a row is final — via this loop or a
+    concurrent 4-hour scan — the UPDATE matches nothing and the frozen final
+    state is never overwritten.
+    """
+    conn.execute(
+        "update kalshi_events set espn_period = %s, espn_time_remaining = %s, "
+        "espn_home_score = %s, espn_away_score = %s, espn_status = %s, espn_end_ts = %s "
+        "where event_ticker = %s and espn_end_ts is null",
+        (period, clock, home_score, away_score, status, _iso_to_datetime(end_ts), event_ticker),
+    )
+
+
 def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -> int | None:
     """Append one whale trade row (immutable — there is no update path) and
     return its id.

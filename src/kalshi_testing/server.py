@@ -65,11 +65,15 @@ from dotenv import load_dotenv
 from kalshi_testing import persistence
 from kalshi_testing.auth import kalshi_auth_headers
 from kalshi_testing.nba_scanner import (
+    _STATUS_SCHEDULED,
     NBA,
     NFL,
     RESCAN_SECONDS,
     EventRecord,
+    _kalshi_matchup,
+    classify_league,
     discover_events,
+    fetch_espn_games,
     fetch_market,
     markets_by_event,
     winning_side_from_result,
@@ -107,6 +111,14 @@ RESULT_CHECK_SECONDS = 600
 # A market becomes eligible for result polling once its event's scheduled
 # start time is at least this far in the past (inclusive at the boundary).
 RESULT_CHECK_START_DELAY = timedelta(hours=3)
+
+# Live-state polling cadence: every 30s, measured from the end of the
+# previous pass — comfortably inside the 60s freshness requirement even
+# after the pass's ESPN I/O.
+LIVE_STATE_POLL_SECONDS = 30
+# The live poll fetches yesterday + today ET (a 10:30pm ET tipoff is still
+# live after ET midnight): 2 unsigned ESPN requests per active league.
+LIVE_STATE_LOOKAHEAD_DAYS = 2
 
 # Reconnect backoff: starts at 1s, doubles up to 30s, and resets to 1s once a
 # connection has stayed established for 60s. Retries are unbounded.
@@ -189,6 +201,12 @@ async def _sleep_until_next_result_check() -> None:
     """Delay until the next result-polling pass (module-level seam so tests
     can drive the loop without waiting ``RESULT_CHECK_SECONDS``)."""
     await asyncio.sleep(RESULT_CHECK_SECONDS)
+
+
+async def _sleep_until_next_live_poll() -> None:
+    """Delay until the next live-state polling pass (module-level seam so
+    tests can drive the loop without waiting ``LIVE_STATE_POLL_SECONDS``)."""
+    await asyncio.sleep(LIVE_STATE_POLL_SECONDS)
 
 
 async def _sleep_for_reconnect(seconds: float) -> None:
@@ -278,6 +296,92 @@ def _check_results_once(config: KalshiConfig, db_config: DbConfig) -> None:
                     file=sys.stderr,
                     flush=True,
                 )
+    finally:
+        conn.close()
+
+
+def _poll_live_state_once(config: KalshiConfig, db_config: DbConfig) -> None:
+    """One blocking live-state polling pass (runs in a worker thread; the
+    caller catches and logs pass-level failures).
+
+    Re-fetches ESPN state for every tracked event whose scheduled start has
+    passed and that is not yet final, and persists status, period, clock,
+    and both scores. A completed game also gets its end time — the explicit
+    ESPN end when present, else this poll's time (the same
+    first-seen-completed rule the scan applies) — and the
+    ``espn_end_ts is null`` guard on the UPDATE keeps a stale pass from
+    overwriting a row another writer already finalized. The ESPN window is
+    yesterday + today ET, so a game that crossed ET midnight is still
+    matched. A per-league ESPN failure or a per-event failure is logged to
+    stderr (password-redacted) and rolled back so the rest of the pass runs.
+    """
+    conn = persistence.connect(db_config)
+    try:
+        now = datetime.now(UTC)
+        tickers_by_league: dict[str, list[str]] = {}
+        for ticker in persistence.fetch_live_event_tickers(conn, now):
+            league_name = classify_league(ticker)
+            if league_name is None:
+                print(
+                    f"warning: live event {ticker} matches no known league; skipping",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
+            tickers_by_league.setdefault(league_name, []).append(ticker)
+        # The window is measured from yesterday so days=2 covers yesterday +
+        # today ET: a 10:30pm ET tipoff is still live after ET midnight.
+        espn_now = now - timedelta(days=1)
+        for league in LEAGUES:
+            league_tickers = tickers_by_league.get(league.name)
+            if not league_tickers:
+                continue
+            try:
+                games = fetch_espn_games(espn_now, league, days=LIVE_STATE_LOOKAHEAD_DAYS)
+            except Exception as exc:  # one league's failure never stops the pass
+                conn.rollback()
+                print(
+                    f"live-state ESPN fetch failed for {league.name}: {_sanitized(exc, db_config)}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
+            for ticker in league_tickers:
+                try:
+                    matchup = _kalshi_matchup(ticker, league)
+                    game = games.get(matchup) if matchup is not None else None
+                    if game is None:
+                        print(
+                            f"warning: no matching ESPN game for live event {ticker}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        continue
+                    end_ts = game.end_ts
+                    if end_ts is None and game.completed:
+                        end_ts = now.isoformat()
+                    # Same rule as the scan: a still-scheduled game keeps its
+                    # live-state columns NULL rather than fabricated zeros.
+                    scheduled = game.status == _STATUS_SCHEDULED
+                    persistence.update_event_live_state(
+                        conn,
+                        ticker,
+                        status=game.status,
+                        end_ts=end_ts,
+                        period=None if scheduled else game.period,
+                        clock=None if scheduled else game.clock,
+                        home_score=None if scheduled else game.home_score,
+                        away_score=None if scheduled else game.away_score,
+                    )
+                    conn.commit()
+                except Exception as exc:  # one event's failure never stops the pass
+                    conn.rollback()  # a failed statement must not poison the transaction
+                    print(
+                        f"live-state update failed for event {ticker}: "
+                        f"{_sanitized(exc, db_config)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
     finally:
         conn.close()
 
@@ -504,11 +608,26 @@ async def _run(
                         flush=True,
                     )
 
+        async def _live_state_loop() -> None:
+            while True:
+                await _sleep_until_next_live_poll()
+                try:
+                    # Blocking DB + ESPN I/O runs in a thread so the trade
+                    # loop is not starved for the duration of the pass.
+                    await asyncio.to_thread(_poll_live_state_once, config, db_config)
+                except Exception as exc:  # a pass failure must not kill the other loops
+                    print(
+                        f"live-state poll pass failed: {_sanitized(exc, db_config)}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
         records = await _scan_all_leagues("scan")
         await _persist_events(records)
         await _apply_all_desired()
         rescan_task = asyncio.create_task(_rescan_loop())
         result_task = asyncio.create_task(_result_check_loop())
+        live_task = asyncio.create_task(_live_state_loop())
         try:
             async for message in ws:
                 try:
@@ -551,6 +670,7 @@ async def _run(
         finally:
             rescan_task.cancel()
             result_task.cancel()
+            live_task.cancel()
 
 
 async def _supervise(

@@ -122,6 +122,18 @@ class FakeConn:
             espn_status, espn_end, row_id = params
             row = next(r for r in self.events.values() if r["id"] == row_id)
             row.update(espn_status=espn_status, espn_end_ts=espn_end)
+        elif sql.startswith("update kalshi_events set espn_period"):
+            period, clock, home_score, away_score, espn_status, espn_end, ticker = params
+            row = self.events[ticker]
+            if row["espn_end_ts"] is None:  # the WHERE ... and espn_end_ts is null guard
+                row.update(
+                    espn_period=period,
+                    espn_time_remaining=clock,
+                    espn_home_score=home_score,
+                    espn_away_score=away_score,
+                    espn_status=espn_status,
+                    espn_end_ts=espn_end,
+                )
         elif sql.startswith("update kalshi_events"):
             (
                 title,
@@ -166,6 +178,17 @@ class FakeConn:
             row = self.markets.get(params[0])
             if row is not None:
                 self._result = (row["id"],)
+        elif sql.startswith("select event_ticker from kalshi_events"):
+            # Live-poll eligibility: started (non-null start at/before the
+            # cutoff) and not yet final (null end time).
+            cutoff = params[0]
+            self._result = [
+                (row["event_ticker"],)
+                for row in self.events.values()
+                if row["espn_start_ts"] is not None
+                and row["espn_start_ts"] <= cutoff
+                and row["espn_end_ts"] is None
+            ]
         elif sql.startswith("select m.market_ticker"):
             cutoff = params[0]
             events_by_id = {row["id"]: row for row in self.events.values()}
@@ -688,6 +711,139 @@ def test_scheduled_event_inserts_null_live_state() -> None:
     assert row["espn_time_remaining"] is None
     assert row["espn_home_score"] is None
     assert row["espn_away_score"] is None
+
+
+# --- live-state poll persistence: fetch_live_event_tickers / update_event_live_state (HIP-68) ---
+
+
+def test_fetch_live_event_tickers_returns_started_and_not_final_events_only() -> None:
+    """AC: the poll eligibility query returns exactly the events whose
+    scheduled start has passed and whose game is not yet final — a future
+    start, a NULL start (no ESPN match), and a final row are all excluded."""
+    conn = FakeConn()
+    now = datetime(2026, 11, 30, 23, 0, tzinfo=UTC)
+    persistence.upsert_event(  # live: started, not final
+        conn,
+        _event_record(
+            event_ticker="KXNBAGAME-26NOV30DENDET",
+            espn_start_ts="2026-11-30T23:00:00+00:00",
+            espn_status="STATUS_IN_PROGRESS",
+        ),
+    )
+    persistence.upsert_event(  # future start
+        conn,
+        _event_record(
+            event_ticker="KXNBAGAME-26NOV30BOSMIA",
+            espn_start_ts="2026-12-01T00:30:00+00:00",
+            espn_status="STATUS_SCHEDULED",
+        ),
+    )
+    persistence.upsert_event(  # NULL start: never matched to an ESPN game
+        conn, _event_record(event_ticker="KXNBAGAME-26NOV30LALGSW", espn_start_ts=None)
+    )
+    persistence.upsert_event(  # final: end time stored
+        conn,
+        _event_record(
+            event_ticker="KXNBAGAME-26NOV29NYKCHI",
+            espn_start_ts="2026-11-29T23:00:00+00:00",
+            espn_status="STATUS_FINAL",
+            espn_end_ts="2026-11-30T01:45:00+00:00",
+        ),
+    )
+    assert persistence.fetch_live_event_tickers(conn, now) == ["KXNBAGAME-26NOV30DENDET"]
+
+
+def test_update_event_live_state_writes_status_period_clock_and_scores() -> None:
+    """AC: one poll writes the in-progress status, period, display clock,
+    and both scores onto the event row, leaving the end time NULL."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn,
+        _event_record(
+            event_ticker="KXNBAGAME-26NOV30DENDET", espn_start_ts="2026-11-30T23:00:00+00:00"
+        ),
+    )
+    persistence.update_event_live_state(
+        conn,
+        "KXNBAGAME-26NOV30DENDET",
+        status="STATUS_IN_PROGRESS",
+        end_ts=None,
+        period=3,
+        clock="7:42",
+        home_score=91,
+        away_score=88,
+    )
+    row = conn.events["KXNBAGAME-26NOV30DENDET"]
+    assert row["espn_status"] == "STATUS_IN_PROGRESS"
+    assert row["espn_period"] == 3
+    assert row["espn_time_remaining"] == "7:42"
+    assert row["espn_home_score"] == 91
+    assert row["espn_away_score"] == 88
+    assert row["espn_end_ts"] is None
+
+
+def test_update_event_live_state_stores_the_end_time_on_completion() -> None:
+    """AC: a completed game's poll persists STATUS_FINAL, the final scores,
+    and a non-null end time."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn,
+        _event_record(
+            event_ticker="KXNBAGAME-26NOV30DENDET", espn_start_ts="2026-11-30T23:00:00+00:00"
+        ),
+    )
+    persistence.update_event_live_state(
+        conn,
+        "KXNBAGAME-26NOV30DENDET",
+        status="STATUS_FINAL",
+        end_ts="2026-12-01T01:45:00+00:00",
+        period=4,
+        clock="0:00",
+        home_score=102,
+        away_score=99,
+    )
+    row = conn.events["KXNBAGAME-26NOV30DENDET"]
+    assert row["espn_status"] == "STATUS_FINAL"
+    assert row["espn_home_score"] == 102
+    assert row["espn_away_score"] == 99
+    assert row["espn_end_ts"] == datetime(2026, 12, 1, 1, 45, tzinfo=UTC)
+
+
+def test_update_event_live_state_never_overwrites_a_final_row() -> None:
+    """AC (freeze-on-final): the espn_end_ts-is-null guard makes a write
+    against an already-final row a noop — a stale in-progress poll never
+    clobbers the frozen final state."""
+    conn = FakeConn()
+    persistence.upsert_event(
+        conn,
+        _event_record(
+            event_ticker="KXNBAGAME-26NOV30DENDET",
+            espn_start_ts="2026-11-30T23:00:00+00:00",
+            espn_status="STATUS_FINAL",
+            espn_end_ts="2026-12-01T01:45:00+00:00",
+            espn_period=4,
+            espn_time_remaining="0:00",
+            espn_home_score=102,
+            espn_away_score=99,
+        ),
+    )
+    persistence.update_event_live_state(
+        conn,
+        "KXNBAGAME-26NOV30DENDET",
+        status="STATUS_IN_PROGRESS",  # a stale pass racing the final write loses
+        end_ts=None,
+        period=3,
+        clock="1:10",
+        home_score=98,
+        away_score=99,
+    )
+    row = conn.events["KXNBAGAME-26NOV30DENDET"]
+    assert row["espn_status"] == "STATUS_FINAL"
+    assert row["espn_period"] == 4
+    assert row["espn_time_remaining"] == "0:00"
+    assert row["espn_home_score"] == 102
+    assert row["espn_away_score"] == 99
+    assert row["espn_end_ts"] == datetime(2026, 12, 1, 1, 45, tzinfo=UTC)
 
 
 # --- league column (HIP-63) ---

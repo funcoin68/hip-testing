@@ -16,6 +16,7 @@ import select
 import subprocess
 import sys
 import time
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from test_persistence import FakeConn
 
 import kalshi_testing  # noqa: F401  (ensures the original module object is restorable)
 from kalshi_testing import server
-from kalshi_testing.nba_scanner import NBA, NFL, EventRecord, MarketRecord
+from kalshi_testing.nba_scanner import NBA, NFL, EspnGame, EventRecord, MarketRecord
 from kalshi_testing.server import DEFAULT_WS_URL, main
 
 API_KEY_ID = "kalshi-test-key-id"
@@ -1618,3 +1619,173 @@ def test_result_check_pass_failure_is_logged_and_neither_loop_dies(
     assert waits == [1, 1, 1]
     frames = [json.loads(frame) for frame in ws.sent]
     assert any(frame["cmd"] == "subscribe" for frame in frames)
+
+
+# --- live-state poll loop: ESPN state persisted every LIVE_STATE_POLL_SECONDS (HIP-68) ---
+
+
+def _seed_live_event(conn: FakeConn, ticker: str) -> None:
+    """Persist one event whose scheduled start is far in the past (so the
+    real-clock eligibility check always qualifies it) and whose game is not
+    yet final — i.e. one live-poll-eligible row."""
+    record = EventRecord(
+        event_ticker=ticker,
+        title="t",
+        url=f"https://kalshi.com/markets/test/{ticker.lower()}",
+        espn_start_ts="2020-01-01T00:00:00+00:00",
+        away_team="DEN",
+        home_team="DET",
+        markets=(),
+    )
+    server.persistence.upsert_event(conn, record)
+
+
+def _gate_releasing_live_sleeper(
+    monkeypatch: pytest.MonkeyPatch, gate: asyncio.Event, passes_before_stop: int = 1
+) -> list:
+    """Patch the live-poll delay like _gate_releasing_result_sleeper does for
+    the result-check loop: each of the first ``passes_before_stop`` waits
+    yields once (letting one polling pass run), the next opens the gate and
+    cancels the live-state loop — ending the run deterministically."""
+    waits: list = []
+
+    async def fake_sleep() -> None:
+        waits.append(1)
+        if len(waits) <= passes_before_stop:
+            await asyncio.sleep(0)
+            return
+        gate.set()
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(server, "_sleep_until_next_live_poll", fake_sleep)
+    return waits
+
+
+def test_live_state_poll_cadence_beats_sixty_seconds() -> None:
+    """AC: games past their scheduled start are re-polled at least once every
+    60 seconds — the 30s cadence, measured from the end of the previous
+    pass, keeps the poll gap under a minute even with the pass's ESPN I/O."""
+    assert server.LIVE_STATE_POLL_SECONDS == 30
+    assert server.LIVE_STATE_POLL_SECONDS < 60
+
+
+@pytest.mark.parametrize(
+    ("ticker", "league_name"),
+    [
+        ("KXNBAGAME-26NOV30DENDET", "NBA"),
+        ("KXNFLGAME-26NOV30DENDET", "NFL"),
+    ],
+    ids=["nba", "nfl"],
+)
+def test_live_state_poll_persists_live_status_period_clock_and_scores(
+    monkeypatch: pytest.MonkeyPatch, ticker: str, league_name: str
+) -> None:
+    """AC: after one poll pass, an in-progress game's row carries non-null
+    live status, period, time remaining, and home/away scores matching the
+    (mocked) ESPN payload — for both leagues."""
+    conn = FakeConn()
+    _seed_live_event(conn, ticker)
+    gate = asyncio.Event()
+    ws = _RecordingWs(empty_gate=gate)
+    waits = _gate_releasing_live_sleeper(monkeypatch, gate)
+    fetch_calls: list = []
+
+    def fake_fetch_espn_games(now, league, days):
+        fetch_calls.append((league.name, days))
+        return {
+            (date(2026, 11, 30), frozenset({"DEN", "DET"})): EspnGame(
+                start_ts="2026-11-30T23:00:00+00:00",
+                status="STATUS_IN_PROGRESS",
+                completed=False,
+                end_ts=None,
+                period=3,
+                clock="7:42",
+                home_score=91,
+                away_score=88,
+            )
+        }
+
+    _stub_market_seams(monkeypatch, {}, ws)
+    monkeypatch.setattr(server, "fetch_espn_games", fake_fetch_espn_games)
+    monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
+    _interrupt_first_reconnect(monkeypatch)
+    rc = main()
+    assert rc == 0
+    row = conn.events[ticker]
+    assert row["espn_status"] == "STATUS_IN_PROGRESS"
+    assert row["espn_period"] == 3
+    assert row["espn_time_remaining"] == "7:42"
+    assert row["espn_home_score"] == 91
+    assert row["espn_away_score"] == 88
+    assert row["espn_end_ts"] is None  # still live: no end time yet
+    assert fetch_calls == [(league_name, 2)]  # one 2-day fetch for the league with live events
+    assert waits == [1, 1]  # exactly one pass ran
+
+
+def test_live_state_poll_persists_final_status_scores_and_end_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: when ESPN reports a tracked game as final, the row persists final
+    status, final scores, and a non-null end time — and the next pass no
+    longer polls it (a final row is never re-fetched)."""
+    conn = FakeConn()
+    _seed_live_event(conn, "KXNBAGAME-26NOV30DENDET")
+    gate = asyncio.Event()
+    ws = _RecordingWs(empty_gate=gate)
+    waits = _gate_releasing_live_sleeper(monkeypatch, gate, passes_before_stop=2)
+    fetch_calls: list = []
+
+    def fake_fetch_espn_games(now, league, days):
+        fetch_calls.append((league.name, days))
+        return {
+            (date(2026, 11, 30), frozenset({"DEN", "DET"})): EspnGame(
+                start_ts="2026-11-30T23:00:00+00:00",
+                status="STATUS_FINAL",
+                completed=True,
+                end_ts=None,  # current payloads carry no explicit end: poll time is used
+                period=4,
+                clock="0:00",
+                home_score=102,
+                away_score=99,
+            )
+        }
+
+    _stub_market_seams(monkeypatch, {}, ws)
+    monkeypatch.setattr(server, "fetch_espn_games", fake_fetch_espn_games)
+    monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
+    _interrupt_first_reconnect(monkeypatch)
+    rc = main()
+    assert rc == 0
+    row = conn.events["KXNBAGAME-26NOV30DENDET"]
+    assert row["espn_status"] == "STATUS_FINAL"
+    assert row["espn_period"] == 4
+    assert row["espn_time_remaining"] == "0:00"
+    assert row["espn_home_score"] == 102
+    assert row["espn_away_score"] == 99
+    assert row["espn_end_ts"] is not None  # first-seen completion stamped the end
+    assert waits == [1, 1, 1]  # two full passes ran...
+    assert fetch_calls == [("NBA", 2)]  # ...but the finalized event was fetched once
+
+
+def test_live_state_poll_pass_failure_is_logged_and_the_loop_continues(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A pass-level failure (Supabase outage) is logged to stderr and the
+    next pass still runs; the WS loop is unaffected."""
+    gate = asyncio.Event()
+    ws = _RecordingWs(empty_gate=gate)
+    waits = _gate_releasing_live_sleeper(monkeypatch, gate, passes_before_stop=2)
+
+    def failing_connect(config):
+        raise RuntimeError("connection refused")
+
+    _stub_market_seams(monkeypatch, {}, ws)
+    monkeypatch.setattr(server.persistence, "connect", failing_connect)
+    _interrupt_first_reconnect(monkeypatch)
+    rc = main()
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "live-state poll pass failed" in captured.err
+    assert waits == [1, 1, 1]  # the loop survived to run a second pass
+    frames = [json.loads(frame) for frame in ws.sent]
+    assert frames == []  # no markets discovered; nothing to subscribe
