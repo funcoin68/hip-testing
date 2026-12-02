@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchEventWhaleTradesCached, getCachedEventWhaleTrades } from '@/lib/event-whale-trades';
 import { mapEspnStatus, type GameStatus } from '@/lib/espn-status';
+import { gameResult } from '@/lib/game-result';
 import { fetchLeagueEventsCached, getCachedLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
 import {
@@ -54,6 +55,9 @@ interface Game {
   // kalshi-events response; 0 for an event with no whale trades.
   whaleHomeVolume: number;
   whaleAwayVolume: number;
+  // HIP-92: winning team code (one of away/home) for a finished game with a
+  // resolved market, null otherwise — drives the checkmark / pending chip.
+  winner: string | null;
 }
 
 interface User {
@@ -97,6 +101,7 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
     // instead of crashing fmtVol on a NULL slipping past the typed contract.
     whaleHomeVolume: row.whale_home_volume ?? 0,
     whaleAwayVolume: row.whale_away_volume ?? 0,
+    winner: row.winner ?? null,
   };
   if (row.espn_period !== null) game.period = row.espn_period;
   if (row.espn_time_remaining !== null) game.clock = row.espn_time_remaining;
@@ -197,6 +202,11 @@ const GOOGLE_AUTH_URL = '/auth/google';
 /* ================= icons (inline SVG) ================= */
 
 const Ic = {
+  check: (
+    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
+      <path d="M2 7l3.2 3.2L11 3.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   chev: (
     <svg className="ws-chev" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -545,6 +555,15 @@ function GameRow({
   // numbers (away left, home right), never a summed total; `tot` below is
   // used only for the bar's width proportions, never rendered.
   const tot = game.whaleHomeVolume + game.whaleAwayVolume;
+  // HIP-92: 'win' renders the checkmark next to the winning team, 'pending'
+  // the RESULT PENDING chip; 'none' (live/scheduled) renders nothing new.
+  const result = gameResult(game.status, game.winner);
+  const check = (team: string) =>
+    result === 'win' && game.winner === team && (
+      <span className="ws-wincheck" role="img" aria-label={`${team} won`}>
+        {Ic.check}
+      </span>
+    );
   return (
     <div className={`ws-gamerow${open ? ' open' : ''}`}>
       <button
@@ -558,6 +577,7 @@ function GameRow({
             {game.status === 'live' && <span className="ws-pulse-dot" />}
             {game.status === 'live' ? 'LIVE' : game.status === 'scheduled' ? 'UPCOMING' : 'FINAL'}
           </span>
+          {result === 'pending' && <span className="ws-pending">RESULT PENDING</span>}
           <span className="ws-kick">
             {fmtDay(game.scheduledStart)}
             <span className="ws-kick-sub">{fmtTime(game.scheduledStart)}</span>
@@ -583,9 +603,11 @@ function GameRow({
         <span className="ws-gmid">
           <span className="ws-mrow">
             <b>{game.away}</b>
+            {check(game.away)}
           </span>
           <span className="ws-mrow">
             <b>{game.home}</b>
+            {check(game.home)}
           </span>
         </span>
         <span className="ws-gvol">
@@ -624,8 +646,10 @@ function GameRow({
             <div className="ws-chartbox">
               <div className="ws-charthead">
                 <span>
-                  WHALE TAPE — <b className="ws-c-away">{game.away}</b> vs{' '}
-                  <b className="ws-c-home">{game.home}</b>
+                  WHALE TAPE — <b className="ws-c-away">{game.away}</b>
+                  {check(game.away)} vs <b className="ws-c-home">{game.home}</b>
+                  {check(game.home)}
+                  {result === 'pending' && <span className="ws-pending">RESULT PENDING</span>}
                   {/* HIP-86: ET start-time parenthetical; NaN from an
                       unparseable espn_start_ts renders matchup-only — never
                       "Invalid Date" or an empty "()". */}

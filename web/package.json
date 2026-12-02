@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test lib/espn-status.test.ts"
+    "test": "node --test lib/*.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

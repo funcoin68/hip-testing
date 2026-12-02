@@ -23,6 +23,10 @@ export interface KalshiEventItem {
   // most 2 decimals; an event with no whale trades serves 0.
   whale_home_volume: number;
   whale_away_volume: number;
+  // HIP-92: the winning team for a finished game — always one of this row's
+  // own away_team/home_team — or null when unresolved (no settled market,
+  // VOID-only, or a derivation conflict server-side).
+  winner: string | null;
 }
 
 export type LeagueTab = "active" | "finished";
