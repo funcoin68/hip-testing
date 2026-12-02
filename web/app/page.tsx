@@ -663,11 +663,11 @@ function GameRow({
                   {s && (
                     <div className="ws-sumstrip">
                       <span>
-                        trades pre-tip <b className="ws-c-away">{s.pre}</b>
+                        trades pre-tip <b style={{ color: 'var(--live)' }}>{s.pre}</b>
                       </span>
                       <span>
                         {game.league === 'NBA' ? 'post-tip' : 'post-kickoff'}{' '}
-                        <b className="ws-c-home">{s.post}</b>
+                        <b style={{ color: 'var(--live)' }}>{s.post}</b>
                       </span>
                       {s.maxT && (
                         <span>
