@@ -2,7 +2,7 @@
 // a new tab. Server-safe: no hooks, no "use client". Single source for the
 // URL so every placement stays in sync.
 
-const X_URL = 'https://x.com/oddsbuddy_us';
+export const X_URL = 'https://x.com/oddsbuddy_us';
 
 export default function XFollowLink() {
   return (

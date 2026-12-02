@@ -25,7 +25,7 @@ import {
   type WhaleFeedItem,
 } from '@/lib/whale-feed';
 import { leagueFromTicker } from '@/lib/ticker-league';
-import XFollowLink from './x-follow-link';
+import XFollowLink, { X_URL } from './x-follow-link';
 
 /* ================= types ================= */
 
@@ -250,6 +250,13 @@ const Ic = {
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
       <path d="M2 2.4h10v7.2H6.6L3.4 12.2V9.6H2V2.4z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
       <path d="M4.6 6h4.8M4.6 8.2h3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  ),
+  dots: (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <circle cx="7" cy="2.8" r="1.1" fill="currentColor" />
+      <circle cx="7" cy="7" r="1.1" fill="currentColor" />
+      <circle cx="7" cy="11.2" r="1.1" fill="currentColor" />
     </svg>
   ),
 };
@@ -1111,6 +1118,43 @@ function FeedbackDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/* ================= MobileLegalMenu (HIP-94) ================= */
+
+// Mobile tab-bar replacement for the Settings button: a 3-dots button opens
+// this popup above the tab bar with the legal links. Dismissal matches the
+// other overlays: backdrop tap or Escape; every item also closes on select.
+function MobileLegalMenu({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <>
+      <div className="ws-tabmenu-backdrop" onClick={onClose} />
+      <div className="ws-tabmenu" role="menu" aria-label="Legal links">
+        <Link href="/terms" role="menuitem" onClick={onClose}>
+          Terms of Service
+        </Link>
+        <Link href="/privacy" role="menuitem" onClick={onClose}>
+          Privacy Policy
+        </Link>
+        <a
+          href={X_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          role="menuitem"
+          onClick={onClose}
+        >
+          Follow @oddsbuddy_us on X
+        </a>
+      </div>
+    </>
+  );
+}
+
 /* ================= WhaleHistoryDrawer (HIP-67) ================= */
 
 // Session-only whale trade history: slides in from the right over the page
@@ -1185,6 +1229,7 @@ export default function App() {
   const [historyTrades, setHistoryTrades] = useState<WhaleFeedItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Live whale feed (HIP-57): on load and on every return to the visible
   // tab, fetch the last 8 trades and subscribe to the Realtime broadcast
@@ -1532,8 +1577,8 @@ export default function App() {
         <button className={view.kind === 'league' && view.league === 'NFL' ? 'active' : ''} onClick={() => goLeague({ kind: 'league', league: 'NFL' })}>
           NFL
         </button>
-        <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
-          Settings
+        <button aria-label="More" onClick={() => setMenuOpen(true)}>
+          {Ic.dots}
         </button>
       </nav>
 
@@ -1541,6 +1586,7 @@ export default function App() {
       {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} />}
       {drawerOpen && <WhaleHistoryDrawer trades={historyTrades} onClose={() => setDrawerOpen(false)} />}
       {feedbackOpen && <FeedbackDialog onClose={() => setFeedbackOpen(false)} />}
+      {menuOpen && <MobileLegalMenu onClose={() => setMenuOpen(false)} />}
     </div>
   );
 }
