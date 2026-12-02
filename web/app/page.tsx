@@ -24,6 +24,7 @@ import {
   type WhaleFeedItem,
 } from '@/lib/whale-feed';
 import { leagueFromTicker } from '@/lib/ticker-league';
+import XFollowLink from './x-follow-link';
 
 /* ================= types ================= */
 
@@ -730,6 +731,7 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
           WhaleSonar tracks large Kalshi trades on sports events — every trade stamped, sized and
           priced on one tape. Expand any game to see when money moved and how much.
         </p>
+        <XFollowLink />
       </div>
       <div className="ws-cards">
         <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NBA' })}>
@@ -1465,6 +1467,7 @@ export default function App() {
           <div className="ws-aside-legal">
             <Link href="/terms">Terms of Service</Link>
             <Link href="/privacy">Privacy Policy</Link>
+            <XFollowLink />
           </div>
         </aside>
         {view.kind === 'home' && <HomeView goLeague={goLeague} />}
