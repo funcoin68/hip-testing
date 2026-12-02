@@ -25,6 +25,7 @@ const FINAL_STATUS = "STATUS_FINAL";
 const FINISHED_WINDOW_MS = 48 * 3600 * 1000;
 
 export interface KalshiEventRow {
+  id: number; // kalshi_events PK — used only for the markets join, never serialized
   event_ticker: string;
   title: string;
   away_team: string;
@@ -40,6 +41,69 @@ export interface KalshiEventRow {
   espn_away_score: number | null;
   whale_home_volume: number;
   whale_away_volume: number;
+}
+
+// The markets columns the winner derivation needs (HIP-92): the FK for the
+// join, the ticker for the team suffix, and the settlement result.
+export interface KalshiMarketRow {
+  event_id: number;
+  market_ticker: string;
+  winning_side: string | null;
+}
+
+// Kalshi team code -> ESPN abbreviation for the handful of teams whose
+// public codes differ (TS copy of nba_scanner.py's _KALSHI_TO_ESPN /
+// _KALSHI_TO_ESPN_NFL; identity for every other team). Market ticker
+// suffixes speak Kalshi codes; kalshi_events away_team/home_team are stored
+// as ESPN codes, so the derived winner is mapped before comparison.
+const KALSHI_TO_ESPN: Record<string, string> = {
+  GSW: "GS",
+  NOP: "NO",
+  NYK: "NY",
+  SAS: "SA",
+  UTA: "UTAH",
+  WAS: "WSH",
+  JAC: "JAX",
+};
+
+// HIP-92: derive the winning team — one of the event's own away_team /
+// home_team strings — from the event's resolved markets, or null when no
+// market is resolved (NULL or VOID-only winning_side), the resolved side
+// matches neither team, or resolved markets disagree (logged, never
+// guessed). League-agnostic: the rule keys off winning_side + the ticker
+// suffix, so CFB inherits it without FE changes. YES marks the team
+// matching the market ticker suffix; NO marks the opposing team.
+export function deriveWinner(
+  event: KalshiEventRow,
+  markets: KalshiMarketRow[],
+): string | null {
+  const teams = [event.away_team, event.home_team];
+  const candidates = new Set<string>();
+  for (const m of markets) {
+    if (m.event_id !== event.id) continue;
+    if (m.winning_side !== "YES" && m.winning_side !== "NO") continue;
+    const suffix = m.market_ticker.slice(m.market_ticker.lastIndexOf("-") + 1);
+    const espnCode = KALSHI_TO_ESPN[suffix] ?? suffix;
+    if (!teams.includes(espnCode)) continue; // suffix is not one of our teams
+    if (m.winning_side === "YES") {
+      candidates.add(espnCode);
+    } else {
+      // NO marks the opposing team: the event team that is not the
+      // ticker-suffix team.
+      const opponent = teams.find((t) => t !== espnCode);
+      if (opponent) candidates.add(opponent);
+    }
+  }
+  if (candidates.size === 0) return null;
+  if (candidates.size > 1) {
+    console.error(
+      `deriveWinner: conflicting resolved markets for ${event.event_ticker}: ${
+        [...candidates].join(",")
+      }`,
+    );
+    return null;
+  }
+  return [...candidates][0];
 }
 
 export function filterEvents(
@@ -85,6 +149,10 @@ export interface PublicEventRow {
   espn_away_score: number | null;
   whale_home_volume: number;
   whale_away_volume: number;
+  // HIP-92: the derived winning team (one of away_team/home_team) for a
+  // finished game, or null when unresolved — the FE renders the checkmark /
+  // "pending" state off this single field, league-agnostically.
+  winner: string | null;
 }
 
 // HIP-77: whale volumes are stored rounded to 2dp; round again here so a
@@ -97,7 +165,10 @@ function round2(n: number): number {
 // filtering but never serialized. This is the single place the public shape
 // is defined, so a column added to the select list cannot leak into the
 // payload.
-export function toPublicRow(row: KalshiEventRow): PublicEventRow {
+export function toPublicRow(
+  row: KalshiEventRow,
+  markets: KalshiMarketRow[] = [],
+): PublicEventRow {
   return {
     event_ticker: row.event_ticker,
     title: row.title,
@@ -113,6 +184,7 @@ export function toPublicRow(row: KalshiEventRow): PublicEventRow {
     espn_away_score: row.espn_away_score,
     whale_home_volume: round2(row.whale_home_volume),
     whale_away_volume: round2(row.whale_away_volume),
+    winner: deriveWinner(row, markets),
   };
 }
 
@@ -182,7 +254,7 @@ export async function handler(req: Request): Promise<Response> {
   const supabase = createClient(supabaseUrl, anonKey);
   const { data, error } = await supabase
     .from("kalshi_events")
-    .select("event_ticker, title, away_team, home_team, espn_start_ts, espn_status, espn_end_ts, url, league, espn_period, espn_time_remaining, espn_home_score, espn_away_score, whale_home_volume, whale_away_volume")
+    .select("id, event_ticker, title, away_team, home_team, espn_start_ts, espn_status, espn_end_ts, url, league, espn_period, espn_time_remaining, espn_home_score, espn_away_score, whale_home_volume, whale_away_volume")
     .eq("league", league);
   if (error) {
     console.error(`kalshi_events query failed: ${error.message}`);
@@ -190,5 +262,22 @@ export async function handler(req: Request): Promise<Response> {
   }
 
   const events = filterEvents((data ?? []) as KalshiEventRow[], league, tab as Tab, Date.now());
-  return json(events.map(toPublicRow), 200, req);
+
+  // HIP-92: the events' markets supply winning_side for the derived winner.
+  // One query for all served events; skipped entirely when the tab is empty.
+  let markets: KalshiMarketRow[] = [];
+  const ids = events.map((e) => e.id);
+  if (ids.length > 0) {
+    const { data: marketData, error: marketError } = await supabase
+      .from("kalshi_markets")
+      .select("event_id, market_ticker, winning_side")
+      .in("event_id", ids);
+    if (marketError) {
+      console.error(`kalshi_markets query failed: ${marketError.message}`);
+      return json({ error: "failed to load kalshi markets" }, 500, req);
+    }
+    markets = (marketData ?? []) as KalshiMarketRow[];
+  }
+
+  return json(events.map((e) => toPublicRow(e, markets)), 200, req);
 }

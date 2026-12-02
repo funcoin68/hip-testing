@@ -6,7 +6,14 @@
 // Run with: deno test --allow-env supabase/functions/kalshi-events/
 // (--allow-env: the tests set/unset KALSHI_EVENTS_ALLOWED_ORIGINS per case.)
 
-import { filterEvents, handler, type KalshiEventRow, toPublicRow } from "./handler.ts";
+import {
+  deriveWinner,
+  filterEvents,
+  handler,
+  type KalshiEventRow,
+  type KalshiMarketRow,
+  toPublicRow,
+} from "./handler.ts";
 
 const ORIGIN = "https://www.oddsbuddy.us";
 const NOW = Date.parse("2026-11-30T20:00:00Z");
@@ -14,6 +21,7 @@ const HOUR = 3600e3;
 
 function row(overrides: Partial<KalshiEventRow>): KalshiEventRow {
   return {
+    id: 1,
     event_ticker: "KXNBAGAME-26NOV30BOSMIA",
     title: "Celtics vs Heat",
     away_team: "BOS",
@@ -186,6 +194,106 @@ Deno.test("filterEvents: finished tab also excludes other-league and NULL-league
   }
 });
 
+/* ================= deriveWinner: winning side (HIP-92) ================= */
+
+// A finished BKN @ TOR game (ESPN codes == Kalshi codes for both teams).
+function finalEvent(overrides: Partial<KalshiEventRow> = {}): KalshiEventRow {
+  return row({
+    id: 7,
+    event_ticker: "KXNBAGAME-26NOV27BKNTOR",
+    away_team: "BKN",
+    home_team: "TOR",
+    espn_status: "STATUS_FINAL",
+    ...overrides,
+  });
+}
+
+function market(ticker: string, winningSide: string | null, eventId = 7): KalshiMarketRow {
+  return { event_id: eventId, market_ticker: ticker, winning_side: winningSide };
+}
+
+Deno.test("deriveWinner: YES marks the team matching the market ticker suffix", () => {
+  const winner = deriveWinner(finalEvent(), [market("KXNBAGAME-26NOV27BKNTOR-TOR", "YES")]);
+  if (winner !== "TOR") throw new Error(`expected TOR, got ${winner}`);
+});
+
+Deno.test("deriveWinner: NO marks the opposing team", () => {
+  const winner = deriveWinner(finalEvent(), [market("KXNBAGAME-26NOV27BKNTOR-TOR", "NO")]);
+  if (winner !== "BKN") throw new Error(`expected BKN, got ${winner}`);
+});
+
+Deno.test("deriveWinner: Kalshi drift codes map to the stored ESPN team codes", () => {
+  // NFL drift verified in nba_scanner.py: JAC -> JAX, WAS -> WSH.
+  const nfl = finalEvent({
+    event_ticker: "KXNFLGAME-26DEC07JACWAS",
+    away_team: "JAX",
+    home_team: "WSH",
+  });
+  const away = deriveWinner(nfl, [market("KXNFLGAME-26DEC07JACWAS-JAC", "YES")]);
+  if (away !== "JAX") throw new Error(`expected JAX for ...-JAC YES, got ${away}`);
+  const home = deriveWinner(nfl, [market("KXNFLGAME-26DEC07JACWAS-WAS", "YES")]);
+  if (home !== "WSH") throw new Error(`expected WSH for ...-WAS YES, got ${home}`);
+  // NO on the drifted away ticker marks the ESPN-coded home team.
+  const no = deriveWinner(nfl, [market("KXNFLGAME-26DEC07JACWAS-JAC", "NO")]);
+  if (no !== "WSH") throw new Error(`expected WSH for ...-JAC NO, got ${no}`);
+});
+
+Deno.test("deriveWinner: NULL winning_side and VOID-only resolve to null (pending)", () => {
+  const event = finalEvent();
+  const nullSide = deriveWinner(event, [market("KXNBAGAME-26NOV27BKNTOR-TOR", null)]);
+  if (nullSide !== null) throw new Error(`expected null for NULL winning_side, got ${nullSide}`);
+  const voidOnly = deriveWinner(event, [market("KXNBAGAME-26NOV27BKNTOR-TOR", "VOID")]);
+  if (voidOnly !== null) throw new Error(`expected null for VOID-only, got ${voidOnly}`);
+});
+
+Deno.test("deriveWinner: a resolved suffix matching neither team yields null, never a guess", () => {
+  const winner = deriveWinner(finalEvent(), [market("KXNBAGAME-26NOV27BKNTOR-BOS", "YES")]);
+  if (winner !== null) throw new Error(`expected null for unknown suffix, got ${winner}`);
+  const noUnknown = deriveWinner(finalEvent(), [market("KXNBAGAME-26NOV27BKNTOR-BOS", "NO")]);
+  if (noUnknown !== null) {
+    throw new Error(`expected null for NO with unknown suffix, got ${noUnknown}`);
+  }
+});
+
+Deno.test("deriveWinner: conflicting resolved markets yield null and log an error", () => {
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => logged.push(args.map(String).join(" "));
+  try {
+    const winner = deriveWinner(finalEvent(), [
+      market("KXNBAGAME-26NOV27BKNTOR-TOR", "YES"),
+      market("KXNBAGAME-26NOV27BKNTOR-BKN", "YES"),
+    ]);
+    if (winner !== null) throw new Error(`expected null on conflict, got ${winner}`);
+    if (!logged.some((l) => l.includes("KXNBAGAME-26NOV27BKNTOR"))) {
+      throw new Error(`expected a console.error naming the event, got ${JSON.stringify(logged)}`);
+    }
+  } finally {
+    console.error = originalError;
+  }
+});
+
+Deno.test("deriveWinner: markets of other events are ignored", () => {
+  const winner = deriveWinner(finalEvent(), [
+    market("KXNBAGAME-26NOV27BKNTOR-TOR", "YES", 999), // different event_id
+  ]);
+  if (winner !== null) throw new Error(`expected null when only other-event markets, got ${winner}`);
+});
+
+Deno.test("toPublicRow: winner is one of away/home team or null (additive field)", () => {
+  const event = finalEvent();
+  const won = toPublicRow(event, [market("KXNBAGAME-26NOV27BKNTOR-TOR", "YES")]);
+  if (won.winner !== "TOR") throw new Error(`expected winner TOR, got ${won.winner}`);
+  const pending = toPublicRow(event, [market("KXNBAGAME-26NOV27BKNTOR-TOR", null)]);
+  if (pending.winner !== null) throw new Error(`expected winner null, got ${pending.winner}`);
+  // Default (no markets arg): unresolved, never undefined.
+  const bare = toPublicRow(event);
+  if (bare.winner !== null) throw new Error(`expected winner null without markets, got ${bare.winner}`);
+  if (!JSON.stringify(bare).includes('"winner":null')) {
+    throw new Error(`expected explicit "winner":null in JSON, got ${JSON.stringify(bare)}`);
+  }
+});
+
 /* ================= toPublicRow: response contract (HIP-69) ================= */
 
 Deno.test("toPublicRow emits exactly the public field set (no league)", () => {
@@ -206,6 +314,7 @@ Deno.test("toPublicRow emits exactly the public field set (no league)", () => {
     "url",
     "whale_away_volume",
     "whale_home_volume",
+    "winner",
   ];
   if (keys.join(",") !== expected.join(",")) {
     throw new Error(`expected public fields [${expected.join(",")}], got [${keys.join(",")}]`);

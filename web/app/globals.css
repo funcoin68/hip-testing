@@ -294,6 +294,10 @@ a{color:inherit;text-decoration:none}
 .ws-clock{font-family:var(--mono);font-size:11px;color:var(--live)}
 .ws-gmid{display:flex;flex-direction:column;gap:2px;min-width:0}
 .ws-mrow{display:flex;align-items:baseline;gap:8px;font-family:var(--mono);font-size:14px}
+/* HIP-92: winning-side checkmark (collapsed card + whale-tape title) and
+   the unresolved-result chip reusing the ws-badge visual language. */
+.ws-wincheck{display:inline-flex;align-items:center;align-self:center;color:var(--live)}
+.ws-pending{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:4px;background:var(--accent);color:var(--muted);font-family:var(--mono);font-size:10px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}
 .ws-timeago{font-size:11px;color:var(--muted)}
 .ws-gvol{display:flex;flex-direction:column;gap:4px;justify-content:center;min-width:0}
 @media(max-width:759px){.ws-gvol{display:flex;grid-column:1 / -1;order:5}}
@@ -372,6 +376,20 @@ a{color:inherit;text-decoration:none}
 /* ---------- aside legal links (HIP-89) ---------- */
 .ws-aside-legal{margin-top:auto;position:sticky;bottom:0;padding:14px 8px 4px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
 .ws-aside-legal a:hover{color:var(--primary)}
+
+/* ---------- X follow link (HIP-93) ---------- */
+.ws-xlink{display:inline-flex;align-items:center;gap:6px}
+.ws-hero .ws-xlink{display:inline-flex;margin-top:14px;color:var(--muted)}
+.ws-hero .ws-xlink:hover{color:var(--primary)}
+
+/* ---------- mobile legal menu (HIP-94) ---------- */
+/* The 3-dots trigger lives in .ws-tabbar, which is already hidden at
+   ≥1024px; hiding the menu/backdrop there too is belt-and-suspenders. */
+.ws-tabmenu-backdrop{position:fixed;inset:0;z-index:60;background:transparent}
+.ws-tabmenu{position:fixed;right:8px;bottom:60px;z-index:61;min-width:220px;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:6px;box-shadow:0 24px 60px rgba(0,0,0,.6);display:flex;flex-direction:column;font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.ws-tabmenu a{display:block;padding:10px 12px;border-radius:4px}
+.ws-tabmenu a:hover{background:var(--accent);color:var(--primary)}
+@media(min-width:1024px){.ws-tabmenu-backdrop,.ws-tabmenu{display:none}}
 
 /* ---------- legal pages (HIP-87) ---------- */
 .ws-legal{max-width:720px;margin:0 auto;padding:40px 16px 64px}

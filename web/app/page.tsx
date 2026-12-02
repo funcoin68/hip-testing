@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchEventWhaleTradesCached, getCachedEventWhaleTrades } from '@/lib/event-whale-trades';
 import { mapEspnStatus, type GameStatus } from '@/lib/espn-status';
+import { gameResult } from '@/lib/game-result';
 import { fetchLeagueEventsCached, getCachedLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
 import {
@@ -24,6 +25,7 @@ import {
   type WhaleFeedItem,
 } from '@/lib/whale-feed';
 import { leagueFromTicker } from '@/lib/ticker-league';
+import XFollowLink, { X_URL } from './x-follow-link';
 
 /* ================= types ================= */
 
@@ -54,6 +56,9 @@ interface Game {
   // kalshi-events response; 0 for an event with no whale trades.
   whaleHomeVolume: number;
   whaleAwayVolume: number;
+  // HIP-92: winning team code (one of away/home) for a finished game with a
+  // resolved market, null otherwise — drives the checkmark / pending chip.
+  winner: string | null;
 }
 
 interface User {
@@ -97,6 +102,7 @@ function rowToGame(row: KalshiEventItem, league: League): Game {
     // instead of crashing fmtVol on a NULL slipping past the typed contract.
     whaleHomeVolume: row.whale_home_volume ?? 0,
     whaleAwayVolume: row.whale_away_volume ?? 0,
+    winner: row.winner ?? null,
   };
   if (row.espn_period !== null) game.period = row.espn_period;
   if (row.espn_time_remaining !== null) game.clock = row.espn_time_remaining;
@@ -197,6 +203,11 @@ const GOOGLE_AUTH_URL = '/auth/google';
 /* ================= icons (inline SVG) ================= */
 
 const Ic = {
+  check: (
+    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" aria-hidden="true">
+      <path d="M2 7l3.2 3.2L11 3.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   chev: (
     <svg className="ws-chev" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -239,6 +250,13 @@ const Ic = {
     <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
       <path d="M2 2.4h10v7.2H6.6L3.4 12.2V9.6H2V2.4z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
       <path d="M4.6 6h4.8M4.6 8.2h3" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  ),
+  dots: (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <circle cx="7" cy="2.8" r="1.1" fill="currentColor" />
+      <circle cx="7" cy="7" r="1.1" fill="currentColor" />
+      <circle cx="7" cy="11.2" r="1.1" fill="currentColor" />
     </svg>
   ),
 };
@@ -545,6 +563,15 @@ function GameRow({
   // numbers (away left, home right), never a summed total; `tot` below is
   // used only for the bar's width proportions, never rendered.
   const tot = game.whaleHomeVolume + game.whaleAwayVolume;
+  // HIP-92: 'win' renders the checkmark next to the winning team, 'pending'
+  // the RESULT PENDING chip; 'none' (live/scheduled) renders nothing new.
+  const result = gameResult(game.status, game.winner);
+  const check = (team: string) =>
+    result === 'win' && game.winner === team && (
+      <span className="ws-wincheck" role="img" aria-label={`${team} won`}>
+        {Ic.check}
+      </span>
+    );
   return (
     <div className={`ws-gamerow${open ? ' open' : ''}`}>
       <button
@@ -558,6 +585,7 @@ function GameRow({
             {game.status === 'live' && <span className="ws-pulse-dot" />}
             {game.status === 'live' ? 'LIVE' : game.status === 'scheduled' ? 'UPCOMING' : 'FINAL'}
           </span>
+          {result === 'pending' && <span className="ws-pending">RESULT PENDING</span>}
           <span className="ws-kick">
             {fmtDay(game.scheduledStart)}
             <span className="ws-kick-sub">{fmtTime(game.scheduledStart)}</span>
@@ -583,9 +611,11 @@ function GameRow({
         <span className="ws-gmid">
           <span className="ws-mrow">
             <b>{game.away}</b>
+            {check(game.away)}
           </span>
           <span className="ws-mrow">
             <b>{game.home}</b>
+            {check(game.home)}
           </span>
         </span>
         <span className="ws-gvol">
@@ -624,8 +654,10 @@ function GameRow({
             <div className="ws-chartbox">
               <div className="ws-charthead">
                 <span>
-                  WHALE TAPE — <b className="ws-c-away">{game.away}</b> vs{' '}
-                  <b className="ws-c-home">{game.home}</b>
+                  WHALE TAPE — <b className="ws-c-away">{game.away}</b>
+                  {check(game.away)} vs <b className="ws-c-home">{game.home}</b>
+                  {check(game.home)}
+                  {result === 'pending' && <span className="ws-pending">RESULT PENDING</span>}
                   {/* HIP-86: ET start-time parenthetical; NaN from an
                       unparseable espn_start_ts renders matchup-only — never
                       "Invalid Date" or an empty "()". */}
@@ -733,6 +765,7 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
           WhaleSonar tracks large Kalshi trades on sports events — every trade stamped, sized and
           priced on one tape. Expand any game to see when money moved and how much.
         </p>
+        <XFollowLink />
       </div>
       <div className="ws-cards">
         <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NBA' })}>
@@ -1101,6 +1134,43 @@ function FeedbackDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/* ================= MobileLegalMenu (HIP-94) ================= */
+
+// Mobile tab-bar replacement for the Settings button: a 3-dots button opens
+// this popup above the tab bar with the legal links. Dismissal matches the
+// other overlays: backdrop tap or Escape; every item also closes on select.
+function MobileLegalMenu({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <>
+      <div className="ws-tabmenu-backdrop" onClick={onClose} />
+      <div className="ws-tabmenu" role="menu" aria-label="Legal links">
+        <Link href="/terms" role="menuitem" onClick={onClose}>
+          Terms of Service
+        </Link>
+        <Link href="/privacy" role="menuitem" onClick={onClose}>
+          Privacy Policy
+        </Link>
+        <a
+          href={X_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          role="menuitem"
+          onClick={onClose}
+        >
+          Follow @oddsbuddy_us on X
+        </a>
+      </div>
+    </>
+  );
+}
+
 /* ================= WhaleHistoryDrawer (HIP-67) ================= */
 
 // Session-only whale trade history: slides in from the right over the page
@@ -1175,6 +1245,7 @@ export default function App() {
   const [historyTrades, setHistoryTrades] = useState<WhaleFeedItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Live whale feed (HIP-57): on load and on every return to the visible
   // tab, fetch the last 8 trades and subscribe to the Realtime broadcast
@@ -1485,6 +1556,7 @@ export default function App() {
           <div className="ws-aside-legal">
             <Link href="/terms">Terms of Service</Link>
             <Link href="/privacy">Privacy Policy</Link>
+            <XFollowLink />
           </div>
         </aside>
         {view.kind === 'home' && <HomeView goLeague={goLeague} />}
@@ -1528,8 +1600,8 @@ export default function App() {
         <button className={view.kind === 'league' && view.league === 'CFB' ? 'active' : ''} onClick={() => goLeague({ kind: 'league', league: 'CFB' })}>
           CFB
         </button>
-        <button className={view.kind === 'settings' ? 'active' : ''} onClick={() => setView({ kind: 'settings' })}>
-          Settings
+        <button aria-label="More" onClick={() => setMenuOpen(true)}>
+          {Ic.dots}
         </button>
       </nav>
 
@@ -1537,6 +1609,7 @@ export default function App() {
       {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} />}
       {drawerOpen && <WhaleHistoryDrawer trades={historyTrades} onClose={() => setDrawerOpen(false)} />}
       {feedbackOpen && <FeedbackDialog onClose={() => setFeedbackOpen(false)} />}
+      {menuOpen && <MobileLegalMenu onClose={() => setMenuOpen(false)} />}
     </div>
   );
 }
