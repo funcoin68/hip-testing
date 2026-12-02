@@ -52,6 +52,13 @@ ESPN_NFL_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/footbal
 ESPN_NCAAF_SCOREBOARD_URL = (
     "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
 )
+# ESPN's FCS scoreboard (group 81, verified live 2026-12-02: groups=80 is the
+# FBS slate, groups=81 returns the FCS games the default endpoint omits).
+# Fetched alongside the default CFB scoreboard and merged — FCS matchups
+# (e.g. the FCS playoff first round) never appear on the default scoreboard.
+ESPN_NCAAF_FCS_SCOREBOARD_URL = (
+    "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?groups=81"
+)
 # Re-scan cadence: every 4 hours, measured from the end of the previous scan.
 RESCAN_SECONDS = 4 * 3600
 # Defensive ceiling on paginated fetches: a perpetual non-empty cursor would
@@ -94,13 +101,17 @@ _KALSHI_TO_ESPN_NFL = {
 # CFB override map: Kalshi -> ESPN code drift verified 2026-12-01 against the
 # 20 open KXNCAAFGAME event tickers on the public Kalshi API crossed with the
 # ESPN college-football scoreboard — IND (Indiana), BSU (Boise State), and
-# JVST (Jacksonville State) are the only drifts; every other code matches
-# ESPN. (FCS matchups absent from the default ESPN scoreboard never match a
-# game; identity mapping is the harmless default for them.)
+# JVST (Jacksonville State) are the only FBS drifts; every other FBS code
+# matches ESPN. FCS drifts (PEAY -> APSU, TARL -> TAR) verified 2026-12-02
+# against the ESPN FCS scoreboard (groups=81, dates=20261205) — the nine
+# 2026-12-05 FCS games' remaining codes match ESPN identically. Identity
+# mapping stays the harmless default for any other code.
 _KALSHI_TO_ESPN_NCAAF = {
     "BSU": "BOIS",
     "IND": "IU",
     "JVST": "JXST",
+    "PEAY": "APSU",
+    "TARL": "TAR",
 }
 
 # The 32 Kalshi NFL team codes (pre-ESPN-mapping, hence JAC/WAS). NFL codes
@@ -200,15 +211,17 @@ _NCAAF_TEAM_CODES = frozenset(
 class LeagueConfig:
     """Everything a scan needs to run one league end to end: the Kalshi
     series ticker, the ESPN scoreboard endpoint, the Kalshi -> ESPN
-    team-code override map (identity for codes not listed), and the known
+    team-code override map (identity for codes not listed), the known
     team codes used to split the ticker's team segment (``None`` = legacy
-    fixed 3+3 split, e.g. NBA)."""
+    fixed 3+3 split, e.g. NBA), and any extra ESPN scoreboard URLs fetched
+    and merged alongside the primary one (CFB only: the FCS scoreboard)."""
 
     name: str  # short label for log lines ("NBA" / "NFL" / "CFB")
     series_ticker: str
     espn_scoreboard_url: str
     kalshi_to_espn: dict[str, str]
     team_codes: frozenset[str] | None = None
+    espn_extra_scoreboard_urls: tuple[str, ...] = ()
 
 
 NBA = LeagueConfig(
@@ -230,6 +243,7 @@ CFB = LeagueConfig(
     espn_scoreboard_url=ESPN_NCAAF_SCOREBOARD_URL,
     kalshi_to_espn=_KALSHI_TO_ESPN_NCAAF,
     team_codes=_NCAAF_TEAM_CODES,
+    espn_extra_scoreboard_urls=(ESPN_NCAAF_FCS_SCOREBOARD_URL,),
 )
 
 
@@ -641,7 +655,9 @@ def _fetch_espn_scoreboard(date_str: str, scoreboard_url: str) -> dict:
     — HTTP error, timeout, connection error, malformed JSON — raises
     ``EspnFetchError``.
     """
-    request = urllib.request.Request(f"{scoreboard_url}?dates={date_str}")
+    # A base URL may already carry a query (the CFB FCS URL pins groups=81).
+    separator = "&" if "?" in scoreboard_url else "?"
+    request = urllib.request.Request(f"{scoreboard_url}{separator}dates={date_str}")
     try:
         with urllib.request.urlopen(request, timeout=10) as response:
             body = response.read()
@@ -781,27 +797,31 @@ def fetch_espn_games(
     """Map each of the league's ESPN games' (ET date, team pair) to its
     parsed ``EspnGame``.
 
-    One unsigned GET per ET day from today through today+days-1 inclusive
-    (``days`` requests — a single ``dates=YYYYMMDD`` per request, never
-    comma-joined), 10s timeout, no retries, with ``ESPN_REQUEST_DELAY``
-    seconds of pacing between requests; the per-date results are merged.
-    Keys are ``(et_date, frozenset({away_abbr, home_abbr}))`` —
-    order-insensitive and date-constrained. Any one date failing — HTTP
+    Per ET day from today through today+days-1 inclusive (``days`` days), one
+    unsigned GET per scoreboard URL — the league's primary plus any
+    ``espn_extra_scoreboard_urls`` (CFB adds the FCS scoreboard, whose games
+    the default endpoint omits) — each with a single ``dates=YYYYMMDD``
+    (never comma-joined), 10s timeout, no retries, and ``ESPN_REQUEST_DELAY``
+    seconds of pacing between requests; the per-date, per-URL results are
+    merged. Keys are ``(et_date, frozenset({away_abbr, home_abbr}))`` —
+    order-insensitive and date-constrained. Any one request failing — HTTP
     error, timeout, connection error, malformed JSON, or a
     missing/wrong-typed field — raises ``EspnFetchError``.
     """
     start_local = now.astimezone(_EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
     games: dict[tuple[date, frozenset[str]], EspnGame] = {}
+    scoreboard_urls = (league.espn_scoreboard_url, *league.espn_extra_scoreboard_urls)
     for i in range(days):
         date_str = (start_local + timedelta(days=i)).strftime("%Y%m%d")
-        payload = _fetch_espn_scoreboard(date_str, league.espn_scoreboard_url)
-        entries = payload.get("events") if isinstance(payload, dict) else None
-        if not isinstance(entries, list):
-            raise EspnFetchError("ESPN scoreboard returned a malformed payload")
-        for entry in entries:
-            et_date, pair, game = _espn_game(entry)
-            games[(et_date, pair)] = game
-        time.sleep(ESPN_REQUEST_DELAY)
+        for scoreboard_url in scoreboard_urls:
+            payload = _fetch_espn_scoreboard(date_str, scoreboard_url)
+            entries = payload.get("events") if isinstance(payload, dict) else None
+            if not isinstance(entries, list):
+                raise EspnFetchError("ESPN scoreboard returned a malformed payload")
+            for entry in entries:
+                et_date, pair, game = _espn_game(entry)
+                games[(et_date, pair)] = game
+            time.sleep(ESPN_REQUEST_DELAY)
     return games
 
 
