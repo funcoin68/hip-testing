@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from kalshi_testing import persistence
 from kalshi_testing.nba_scanner import (
     _EASTERN,
+    CFB,
     NBA,
     NFL,
     EspnFetchError,
@@ -36,7 +37,7 @@ from kalshi_testing.nba_scanner import (
 # Rows created within this window before the run are backfilled.
 BACKFILL_WINDOW = timedelta(hours=48)
 
-_LEAGUES = (NBA, NFL)
+_LEAGUES = (NBA, NFL, CFB)
 
 _ROW_FIELDS = (
     "id",

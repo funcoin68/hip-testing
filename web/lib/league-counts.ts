@@ -10,7 +10,7 @@ export interface LeagueCounts {
   live: number;
 }
 
-export type LeagueCountsResponse = Record<'NBA' | 'NFL', LeagueCounts>;
+export type LeagueCountsResponse = Record<'NBA' | 'NFL' | 'CFB', LeagueCounts>;
 
 // The gateway requires the anon key as Bearer (verify_jwt = true).
 // CORS for this endpoint is owned by the edge function, not this client:

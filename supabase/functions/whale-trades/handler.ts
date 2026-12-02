@@ -8,7 +8,7 @@
 // nba_scanner._parse_ticker_suffix): a market ticker is
 // <event_ticker>-<YES_CODE>; the event ticker encodes
 // <YYMMM><DD><AWAY><HOME> (fixed 3+3 split for NBA, unique split into two
-// known codes for the 2-3 letter NFL codes). side=yes passes the YES code
+// known codes for the variable-length NFL/CFB codes). side=yes passes the YES code
 // through; side=no maps to the complement team; both keep the raw stored
 // price (HIP-72: the side flips, the price never does). Anything
 // unparseable raises — the outcome is never guessed —
@@ -18,6 +18,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 
 const NBA_SERIES_TICKER = "KXNBAGAME";
 const NFL_SERIES_TICKER = "KXNFLGAME";
+const NCAAF_SERIES_TICKER = "KXNCAAFGAME";
 
 // The 32 Kalshi NFL team codes (mirrors nba_scanner._NFL_TEAM_CODES).
 const NFL_TEAM_CODES = new Set([
@@ -25,6 +26,16 @@ const NFL_TEAM_CODES = new Set([
   "DET", "GB", "HOU", "IND", "JAC", "KC", "LAC", "LAR", "LV", "MIA",
   "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT", "SEA", "SF", "TB",
   "TEN", "WAS",
+]);
+
+// The 40 Kalshi CFB team codes (mirrors nba_scanner._NCAAF_TEAM_CODES,
+// verified 2026-12-01 against the open KXNCAAFGAME event tickers).
+const NCAAF_TEAM_CODES = new Set([
+  "AAMU", "ARMY", "BSU", "BUFF", "GASO", "HARV", "IND", "JVST", "LAM",
+  "LEH", "LIB", "LT", "MER", "MIA", "MONT", "MTST", "NAU", "NAVY", "NDSU",
+  "PEAY", "PV", "SDAK", "SDST", "SDSU", "SFA", "TARL", "TEX", "TNTC",
+  "TOL", "TTU", "UCLA", "UGA", "UND", "UNM", "UNT", "UTAH", "UTSA",
+  "WAKE", "WEB", "YSU",
 ]);
 
 const MONTHS: Record<string, number> = {
@@ -93,6 +104,8 @@ function parseTickerTeams(eventTicker: string): { away: string; home: string } {
     teams = segment.length === 6 ? [segment.slice(0, 3), segment.slice(3)] : null;
   } else if (series === NFL_SERIES_TICKER) {
     teams = splitTeamCodes(segment, NFL_TEAM_CODES);
+  } else if (series === NCAAF_SERIES_TICKER) {
+    teams = splitTeamCodes(segment, NCAAF_TEAM_CODES);
   } else {
     throw new Error(`event ticker ${eventTicker} has unknown series ${series}`);
   }

@@ -3,7 +3,7 @@
 // the top-level Deno.serve() in index.ts. See index.ts for the CORS and
 // auth design notes.
 //
-// Serves the web app's NBA/NFL league tabs from kalshi_events. League is the
+// Serves the web app's NBA/NFL/CFB league tabs from kalshi_events. League is the
 // indexed kalshi_events.league column (HIP-63), filtered with an equality
 // predicate server-side; NULL-league rows (tickers matching no known series)
 // never match. Tab rules (HIP-60): active = espn_status is not
@@ -16,7 +16,7 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 
-const LEAGUES = new Set(["NBA", "NFL"]);
+const LEAGUES = new Set(["NBA", "NFL", "CFB"]);
 
 type Tab = "active" | "finished";
 const TABS = new Set<Tab>(["active", "finished"]);
@@ -230,7 +230,7 @@ export async function handler(req: Request): Promise<Response> {
   const tab = params.get("tab") ?? "";
   if (!LEAGUES.has(league) || !TABS.has(tab as Tab)) {
     return json(
-      { error: "invalid params: league must be NBA|NFL, tab must be active|finished" },
+      { error: "invalid params: league must be NBA|NFL|CFB, tab must be active|finished" },
       400,
       req,
     );

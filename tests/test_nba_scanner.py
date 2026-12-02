@@ -1755,6 +1755,7 @@ def test_winning_side_returns_none_until_settled(market: dict) -> None:
     [
         ("KXNBAGAME-26NOV30BOSMIA", "NBA"),
         ("KXNFLGAME-26NOV30CARTB", "NFL"),
+        ("KXNCAAFGAME-26DEC05TEXUGA", "CFB"),
         ("KXMLBGAME-26NOV30NYYBOS", None),  # unknown series
         ("KXNBAGAME", None),  # bare series, no dash: matches neither
         ("KXNBAGAMEX-26NOV30BOSMIA", None),  # longer prefix is not the series
@@ -1767,3 +1768,124 @@ def test_classify_league_matches_the_series_prefix_rule(
     ``LIKE 'KXNBAGAME-%'`` / ``LIKE 'KXNFLGAME-%'`` rule did — a dash after
     the series is required, anything else is NULL."""
     assert nba_scanner.classify_league(event_ticker) == expected
+
+
+# --- HIP-88: college football (KXNCAAFGAME) ---
+
+
+def _cfb_event(ticker: str, title: str, url: str | None = None) -> dict:
+    event = {"event_ticker": ticker, "series_ticker": "KXNCAAFGAME", "title": title}
+    if url is not None:
+        event["url"] = url
+    return event
+
+
+def test_cfb_league_config_points_at_the_ncaaf_series_and_scoreboard() -> None:
+    assert nba_scanner.NCAAF_SERIES_TICKER == "KXNCAAFGAME"
+    assert nba_scanner.CFB.series_ticker == "KXNCAAFGAME"
+    assert nba_scanner.CFB.espn_scoreboard_url == (
+        "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
+    )
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "expected"),
+    [
+        ("KXNCAAFGAME-26DEC05TEXUGA", (date(2026, 12, 5), "TEX", "UGA")),
+        ("KXNCAAFGAME-26DEC05NAUSDAK", (date(2026, 12, 5), "NAU", "SDAK")),  # 3+4
+        ("KXNCAAFGAME-26DEC12NAVYARMY", (date(2026, 12, 12), "NAVY", "ARMY")),  # 4+4
+        ("KXNCAAFGAME-26DEC05AAMUPV", (date(2026, 12, 5), "AAMU", "PV")),  # 4+2
+        ("KXNCAAFGAME-26DEC04LTGASO", (date(2026, 12, 4), "LT", "GASO")),  # 2+4
+    ],
+)
+def test_cfb_ticker_splits_into_the_unique_known_code_pair(
+    event_ticker: str, expected: tuple[date, str, str]
+) -> None:
+    """AC: CFB team codes are variable-length (2-4 letters), so the ticker
+    team segment splits against the verified known-code set — every shape in
+    the open KXNCAAFGAME tickers (verified 2026-12-01) parses."""
+    assert nba_scanner._parse_ticker_suffix(event_ticker, nba_scanner.CFB) == expected
+
+
+def test_cfb_ticker_with_unknown_team_codes_returns_none() -> None:
+    """Codes outside the verified set are never guessed: the parse returns
+    None and the event is skipped for persistence (with a warning), exactly
+    like the NFL unknown-code path."""
+    assert nba_scanner._parse_ticker_suffix("KXNCAAFGAME-26DEC05ZZZZZZ", nba_scanner.CFB) is None
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "espn_pair"),
+    [
+        # Kalshi -> ESPN drift verified 2026-12-01 against the ESPN
+        # college-football scoreboard: IND -> IU, BSU -> BOIS, JVST -> JXST.
+        ("KXNCAAFGAME-26DEC05INDUCLA", frozenset({"IU", "UCLA"})),
+        ("KXNCAAFGAME-26DEC04SDSUBSU", frozenset({"SDSU", "BOIS"})),
+        ("KXNCAAFGAME-26DEC04JVSTLIB", frozenset({"JXST", "LIB"})),
+        ("KXNCAAFGAME-26DEC05TEXUGA", frozenset({"TEX", "UGA"})),  # identity
+    ],
+)
+def test_cfb_kalshi_codes_map_to_espn_abbreviations(
+    event_ticker: str, espn_pair: frozenset
+) -> None:
+    """AC: the drift map feeds ESPN matching — a CFB ticker whose Kalshi
+    codes differ from ESPN's still matches the right game."""
+    matchup = nba_scanner._kalshi_matchup(event_ticker, nba_scanner.CFB)
+    assert matchup is not None
+    assert matchup[1] == espn_pair
+
+
+def test_in_progress_cfb_game_attaches_period_clock_and_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: a live CFB game attaches period, time remaining, and home/away
+    scores from the ESPN college-football scoreboard — the same live-state
+    contract as NBA/NFL."""
+    _stub_urlopen(
+        monkeypatch,
+        _nfl_pages(  # same page shape; only the series ticker differs
+            [_cfb_event("KXNCAAFGAME-26DEC05TEXUGA", "Texas vs Georgia")],
+            ["M-ML"],
+        ),
+        espn_page=_espn_page(
+            [
+                (
+                    "TEX",
+                    "UGA",
+                    "2026-12-05T21:00:00Z",
+                    "STATUS_IN_PROGRESS",
+                    False,
+                    None,
+                    {"period": 3, "displayClock": "4:12", "scores": ("17", "24")},
+                )
+            ]
+        ),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.CFB)
+    assert record.away_team == "TEX"
+    assert record.home_team == "UGA"
+    assert record.espn_status == "STATUS_IN_PROGRESS"
+    assert record.espn_period == 3
+    assert record.espn_time_remaining == "4:12"
+    assert record.espn_away_score == 17
+    assert record.espn_home_score == 24
+
+
+def test_cfb_event_url_falls_back_to_the_constructed_kalshi_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC: a CFB event with no API-provided URL still gets the constructed
+    kalshi.com URL under the lowercased KXNCAAFGAME series."""
+    _stub_urlopen(
+        monkeypatch,
+        [
+            {
+                "events": [_cfb_event("KXNCAAFGAME-26DEC05TEXUGA", "Texas vs Georgia")],
+                "cursor": "",
+            },
+            {"markets": [_market("M-ML", "Will the X win", "2026-12-05T02:00:00Z")], "cursor": ""},
+        ],
+        espn_page=_espn_page([]),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.CFB)
+    assert record.url == "https://kalshi.com/markets/kxncaafgame/kxncaafgame-26dec05texuga"

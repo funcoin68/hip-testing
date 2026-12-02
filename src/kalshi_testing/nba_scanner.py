@@ -1,4 +1,4 @@
-"""Discovery of Kalshi game markets (NBA and NFL) via the Kalshi demo REST API.
+"""Discovery of Kalshi game markets (NBA, NFL, and college football) via the Kalshi demo REST API.
 
 Pure, socket-free logic shared by the WebSocket server: paginated event and
 market fetches and per-event qualification (every open event with at least
@@ -40,11 +40,18 @@ from kalshi_testing.auth import kalshi_auth_headers
 SERIES_TICKER = "KXNBAGAME"
 # Kalshi series ticker for NFL game events.
 NFL_SERIES_TICKER = "KXNFLGAME"
+# Kalshi series ticker for college football (NCAAF) game events.
+NCAAF_SERIES_TICKER = "KXNCAAFGAME"
 # ESPN's public, unsigned NBA scoreboard endpoint (log-only start-time
 # enrichment; never used to decide which markets are ingested).
 ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 # ESPN's public, unsigned NFL scoreboard endpoint (same log-only role).
 ESPN_NFL_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
+# ESPN's public, unsigned college-football scoreboard endpoint (same log-only
+# role).
+ESPN_NCAAF_SCOREBOARD_URL = (
+    "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
+)
 # Re-scan cadence: every 4 hours, measured from the end of the previous scan.
 RESCAN_SECONDS = 4 * 3600
 # Defensive ceiling on paginated fetches: a perpetual non-empty cursor would
@@ -83,6 +90,17 @@ _KALSHI_TO_ESPN = {
 _KALSHI_TO_ESPN_NFL = {
     "JAC": "JAX",
     "WAS": "WSH",
+}
+# CFB override map: Kalshi -> ESPN code drift verified 2026-12-01 against the
+# 20 open KXNCAAFGAME event tickers on the public Kalshi API crossed with the
+# ESPN college-football scoreboard — IND (Indiana), BSU (Boise State), and
+# JVST (Jacksonville State) are the only drifts; every other code matches
+# ESPN. (FCS matchups absent from the default ESPN scoreboard never match a
+# game; identity mapping is the harmless default for them.)
+_KALSHI_TO_ESPN_NCAAF = {
+    "BSU": "BOIS",
+    "IND": "IU",
+    "JVST": "JXST",
 }
 
 # The 32 Kalshi NFL team codes (pre-ESPN-mapping, hence JAC/WAS). NFL codes
@@ -125,6 +143,58 @@ _NFL_TEAM_CODES = frozenset(
     }
 )
 
+# The 40 Kalshi CFB team codes from the 20 open KXNCAAFGAME event tickers,
+# verified 2026-12-01 against the public Kalshi API (pre-ESPN-mapping, hence
+# IND/BSU/JVST). CFB codes are variable-length (2-4 letters — PV and LT up to
+# NAVY and SDST), so the ticker team segment is split against this set — see
+# ``_parse_ticker_suffix``. A game whose codes are not yet in the set (a new
+# week brings new teams) parses to ``None`` and is skipped for persistence
+# with a visible warning, never guessed.
+_NCAAF_TEAM_CODES = frozenset(
+    {
+        "AAMU",
+        "ARMY",
+        "BSU",
+        "BUFF",
+        "GASO",
+        "HARV",
+        "IND",
+        "JVST",
+        "LAM",
+        "LEH",
+        "LIB",
+        "LT",
+        "MER",
+        "MIA",
+        "MONT",
+        "MTST",
+        "NAU",
+        "NAVY",
+        "NDSU",
+        "PEAY",
+        "PV",
+        "SDAK",
+        "SDST",
+        "SDSU",
+        "SFA",
+        "TARL",
+        "TEX",
+        "TNTC",
+        "TOL",
+        "TTU",
+        "UCLA",
+        "UGA",
+        "UND",
+        "UNM",
+        "UNT",
+        "UTAH",
+        "UTSA",
+        "WAKE",
+        "WEB",
+        "YSU",
+    }
+)
+
 
 @dataclass(frozen=True)
 class LeagueConfig:
@@ -134,7 +204,7 @@ class LeagueConfig:
     team codes used to split the ticker's team segment (``None`` = legacy
     fixed 3+3 split, e.g. NBA)."""
 
-    name: str  # short label for log lines ("NBA" / "NFL")
+    name: str  # short label for log lines ("NBA" / "NFL" / "CFB")
     series_ticker: str
     espn_scoreboard_url: str
     kalshi_to_espn: dict[str, str]
@@ -154,23 +224,34 @@ NFL = LeagueConfig(
     kalshi_to_espn=_KALSHI_TO_ESPN_NFL,
     team_codes=_NFL_TEAM_CODES,
 )
+CFB = LeagueConfig(
+    name="CFB",
+    series_ticker=NCAAF_SERIES_TICKER,
+    espn_scoreboard_url=ESPN_NCAAF_SCOREBOARD_URL,
+    kalshi_to_espn=_KALSHI_TO_ESPN_NCAAF,
+    team_codes=_NCAAF_TEAM_CODES,
+)
 
 
 def classify_league(event_ticker: str) -> str | None:
     """The ``kalshi_events.league`` value for one event ticker: "NBA" for the
-    NBA game series, "NFL" for the NFL game series, ``None`` otherwise.
+    NBA game series, "NFL" for the NFL game series, "CFB" for the college
+    football game series, ``None`` otherwise.
 
     ``startswith("<series>-")`` is the exact Python equivalent of the edge
     function's old ``LIKE 'KXNBAGAME-%'`` / ``LIKE 'KXNFLGAME-%'`` rule — a
     dash after the series is required, so a bare series ticker or a longer
     prefix matches neither. The migration backfill
     (``20261130000400_kalshi_events_league.sql``) replicates this rule in
-    SQL; the two must stay in lockstep.
+    SQL for NBA/NFL; the two must stay in lockstep. CFB postdates that
+    backfill — there are no pre-existing CFB rows, so no SQL twin is needed.
     """
     if event_ticker.startswith(SERIES_TICKER + "-"):
         return NBA.name
     if event_ticker.startswith(NFL_SERIES_TICKER + "-"):
         return NFL.name
+    if event_ticker.startswith(NCAAF_SERIES_TICKER + "-"):
+        return CFB.name
     return None
 
 
@@ -511,9 +592,9 @@ def _parse_ticker_suffix(event_ticker, league: LeagueConfig = NBA) -> tuple[date
     not follow the convention.
 
     The team segment is split per league: with no known-code set (NBA) it
-    must be exactly 3+3 letters; with a known-code set (NFL, where codes are
-    2-3 letters) the unique split into two known codes wins, and zero or
-    ambiguous splits return ``None``.
+    must be exactly 3+3 letters; with a known-code set (NFL and CFB, whose
+    codes are variable-length) the unique split into two known codes wins,
+    and zero or ambiguous splits return ``None``.
     """
     if not isinstance(event_ticker, str):
         return None

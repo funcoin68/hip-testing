@@ -19,7 +19,8 @@ runs first — before any configuration is read):
 
 A missing or empty credential fails fast — before any connection is opened —
 with an error naming the variable. On startup the server discovers every NBA
-event (Kalshi series ``KXNBAGAME``) and every NFL event (``KXNFLGAME``) with
+event (Kalshi series ``KXNBAGAME``), every NFL event (``KXNFLGAME``), and
+every college football event (``KXNCAAFGAME``) with
 at least one market and subscribes to the ``trade`` channel of every
 market in those events. Every
 ``RESCAN_SECONDS`` (4 hours, measured from the end of the previous scan) a
@@ -66,6 +67,7 @@ from kalshi_testing import persistence
 from kalshi_testing.auth import kalshi_auth_headers
 from kalshi_testing.nba_scanner import (
     _STATUS_SCHEDULED,
+    CFB,
     NBA,
     NFL,
     RESCAN_SECONDS,
@@ -99,7 +101,7 @@ _WS_SIGN_PATH = "/trade-api/ws/v2"
 
 # Leagues scanned every cycle: each gets its own discover_events call in its
 # own try/except, so one league's failure never suppresses the other.
-LEAGUES = (NBA, NFL)
+LEAGUES = (NBA, NFL, CFB)
 
 # Fraction of raw trade payloads printed to stdout (~5% sample). Whale
 # trades always print regardless of sampling.
@@ -117,7 +119,8 @@ RESULT_CHECK_START_DELAY = timedelta(hours=3)
 # after the pass's ESPN I/O.
 LIVE_STATE_POLL_SECONDS = 30
 # The live poll fetches yesterday + today ET (a 10:30pm ET tipoff is still
-# live after ET midnight): 2 unsigned ESPN requests per active league.
+# live after ET midnight): 2 unsigned ESPN requests per active league (6 per
+# pass with all three leagues active), paced by ESPN_REQUEST_DELAY.
 LIVE_STATE_LOOKAHEAD_DAYS = 2
 
 # Reconnect backoff: starts at 1s, doubles up to 30s, and resets to 1s once a

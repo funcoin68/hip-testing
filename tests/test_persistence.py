@@ -895,6 +895,7 @@ def test_update_event_live_state_never_overwrites_a_final_row() -> None:
     [
         ("KXNBAGAME-26NOV24BOSMIA", "NBA"),
         ("KXNFLGAME-26NOV30CARTB", "NFL"),
+        ("KXNCAAFGAME-26DEC05TEXUGA", "CFB"),
         ("KXMLBGAME-26NOV30NYYBOS", None),  # unknown series: NULL, never guessed
     ],
 )
@@ -1279,6 +1280,34 @@ def test_normalize_whale_trade_unparseable_tickers_raise_instead_of_guessing(
     resolve raises ValueError (the caller logs and skips the broadcast)."""
     with pytest.raises(ValueError):
         normalize_whale_trade(_raw_trade(market_ticker=ticker), Decimal("0.50"))
+
+
+def test_normalize_whale_trade_cfb_side_yes_passes_the_outcome_and_price_through() -> None:
+    """AC: a CFB whale trade normalizes off its KXNCAAFGAME market ticker —
+    the yes-side taker bought the YES code at the raw price."""
+    trade = _raw_trade(market_ticker="KXNCAAFGAME-26DEC05TEXUGA-TEX")
+    payload = normalize_whale_trade(trade, Decimal("0.62"))
+    assert payload["market_ticker"] == "KXNCAAFGAME-26DEC05TEXUGA-TEX"
+    assert payload["away"] == "TEX"
+    assert payload["home"] == "UGA"
+    assert payload["outcome"] == "TEX"
+    assert payload["price"] == 0.62
+    assert payload["notional_dollars"] == 1860.0  # 3000 x $0.62
+
+
+def test_normalize_whale_trade_cfb_side_no_maps_to_the_complement_outcome() -> None:
+    """AC: a no-side taker on a CFB market bought the complement team at the
+    raw taker-side price (HIP-72: the side flips, the price never does)."""
+    trade = _raw_trade(
+        market_ticker="KXNCAAFGAME-26DEC05NAUSDAK-SDAK",
+        taker_outcome_side="no",
+        taker_book_side="no",
+    )
+    payload = normalize_whale_trade(trade, Decimal("0.41"))
+    assert payload["away"] == "NAU"
+    assert payload["home"] == "SDAK"
+    assert payload["outcome"] == "NAU"
+    assert payload["price"] == 0.41
 
 
 def test_normalize_whale_trade_unknown_side_raises() -> None:

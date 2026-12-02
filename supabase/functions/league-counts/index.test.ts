@@ -159,6 +159,7 @@ Deno.test("GET with SUPABASE env unset returns 500 and logs the missing var name
 const COUNTS = {
   NBA: { active: 3, live: 1 },
   NFL: { active: 2, live: 0 },
+  CFB: { active: 4, live: 2 },
 };
 
 // The cache flow runs after the env check, so cache tests need SUPABASE_URL /
@@ -175,6 +176,36 @@ function withSupabaseEnv<T>(fn: () => Promise<T>): Promise<T> {
     }
   });
 }
+
+Deno.test("HIP-88: the response carries a CFB entry alongside NBA/NFL and the CFB count rides the same cache", async () => {
+  await withSupabaseEnv(async () => {
+    let calls = 0;
+    const h = createLeagueCountsHandler({
+      now: () => 1_000_000, // frozen clock: always inside the TTL
+      fetchCounts: () => {
+        calls += 1;
+        return Promise.resolve(COUNTS);
+      },
+    });
+    const res1 = await h(new Request(URL_));
+    const res2 = await h(new Request(URL_));
+    if (calls !== 1) {
+      throw new Error(`expected the DB fetch to run once within the TTL, ran ${calls} times`);
+    }
+    const text1 = await res1.text();
+    const body = JSON.parse(text1);
+    if (body.CFB?.active !== 4 || body.CFB?.live !== 2) {
+      throw new Error(`expected a CFB entry {active:4, live:2}, got ${JSON.stringify(body.CFB)}`);
+    }
+    if (body.NBA?.active !== 3 || body.NFL?.active !== 2) {
+      throw new Error(`expected NBA/NFL entries unchanged, got ${text1}`);
+    }
+    const body2 = JSON.parse(await res2.text());
+    if (body2.CFB?.active !== 4) {
+      throw new Error(`expected the cached response to carry the CFB entry, got ${JSON.stringify(body2)}`);
+    }
+  });
+});
 
 Deno.test("AC1+AC4: within the TTL a second request (any caller) is served from cache with no refetch and a byte-identical body", async () => {
   await withSupabaseEnv(async () => {
@@ -225,6 +256,7 @@ Deno.test("AC2: after the TTL expires the next request refetches, and later requ
         return Promise.resolve({
           NBA: { active: calls, live: 0 },
           NFL: { active: 0, live: 0 },
+          CFB: { active: 0, live: 0 },
         });
       },
     });
