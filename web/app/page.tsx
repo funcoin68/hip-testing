@@ -15,6 +15,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchEventWhaleTradesCached, getCachedEventWhaleTrades } from '@/lib/event-whale-trades';
+import { mapEspnStatus, type GameStatus } from '@/lib/espn-status';
 import { fetchLeagueEventsCached, getCachedLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
 import {
@@ -27,7 +28,6 @@ import { leagueFromTicker } from '@/lib/ticker-league';
 /* ================= types ================= */
 
 type League = 'NBA' | 'NFL' | 'CFB';
-type GameStatus = 'scheduled' | 'live' | 'final';
 type Side = 'away' | 'home';
 
 interface WhaleTrade {
@@ -80,12 +80,9 @@ const HOUR = 3600e3;
 // flows to GameRow/WhaleChart as a prop.
 function rowToGame(row: KalshiEventItem, league: League): Game {
   const scheduledStart = Date.parse(row.espn_start_ts);
-  const status: GameStatus =
-    row.espn_status === 'STATUS_FINAL'
-      ? 'final'
-      : row.espn_status === 'STATUS_IN_PROGRESS'
-        ? 'live'
-        : 'scheduled';
+  // HIP-90: all mid-game ESPN statuses (halftime, end-of-period, overtime, …)
+  // map to 'live' — see lib/espn-status.ts.
+  const status = mapEspnStatus(row.espn_status);
   const game: Game = {
     id: row.event_ticker,
     league,
@@ -666,11 +663,11 @@ function GameRow({
                   {s && (
                     <div className="ws-sumstrip">
                       <span>
-                        trades pre-tip <b className="ws-c-away">{s.pre}</b>
+                        trades pre-tip <b style={{ color: 'var(--live)' }}>{s.pre}</b>
                       </span>
                       <span>
                         {game.league === 'NBA' ? 'post-tip' : 'post-kickoff'}{' '}
-                        <b className="ws-c-home">{s.post}</b>
+                        <b style={{ color: 'var(--live)' }}>{s.post}</b>
                       </span>
                       {s.maxT && (
                         <span>
