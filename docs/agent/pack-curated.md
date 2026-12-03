@@ -17,9 +17,9 @@ Testnet wallet (MetaMask, fake money only):
 `0x2C9651cBaf1CD6bA028ADe56C1D4007B4E51dBDA`.
 
 A read-only web frontend, `web/` (Next.js 15 + TypeScript, the "Whale
-Tracker"), is deployed to Vercel behind HTTP Basic auth and reports activity
-surfaced by the Python services. Its env values (BASIC_AUTH_USER /
-BASIC_AUTH_PASSWORD) live in the Vercel dashboard only — never in the repo.
+Tracker"), is deployed to Vercel, publicly accessible (no auth gate), and
+reports activity surfaced by the Python services. Web env values live in the
+Vercel dashboard only — never in the repo.
 
 ## 2. Request lifecycle
 Fresh repo (ported 2026-11-24 from the chenyujielong pipeline). Python 3.12,
@@ -42,11 +42,9 @@ Supabase Postgres is the persistence layer; there is no other database.
 - The mechanical blocks below are regenerated from disk on every run — trust them over this prose.
 
 ## 4. API / interface contracts
-- `web/` serves HTTP (Next.js, App Router) behind HTTP Basic auth via
-  `web/middleware.ts` — auth fails CLOSED (HTTP 401 on every request) when
-  BASIC_AUTH_USER / BASIC_AUTH_PASSWORD are unset. Env contract:
-  `web/.env.example` lists variable names only; real values are set in the
-  Vercel dashboard. Deploy + verify steps: docs/vercel-deploy.md.
+- `web/` serves HTTP publicly (Next.js, App Router) — no auth gate.
+  Env contract: `web/.env.example` lists variable names only; real values are
+  set in the Vercel dashboard. Deploy + verify steps: docs/vercel-deploy.md.
 - (Lighter testnet API client contract lands with its first ticket.)
 
 ## 5. Conventions
@@ -61,8 +59,8 @@ Supabase Postgres is the persistence layer; there is no other database.
   agents never edit them (stage 5/7 containment guards auto-revert).
 - `web/` is a Next.js 15 + TypeScript app: verify changes with
   `cd web && npm ci && npm run lint && npm run build`. It deploys to Vercel
-  with the project root set to `web/`; Basic-auth credentials and any other
-  web env values live in the Vercel dashboard only — never in the repo.
+  with the project root set to `web/`; web env values live in the Vercel
+  dashboard only — never in the repo.
 
 ## 6. Gotchas (highest-value section — fill from real incidents/reviews)
 (none yet — port the chenyujielong CORRECTIONS.md ritual: one line per incident,
