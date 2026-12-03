@@ -3,6 +3,7 @@
 // Run with: deno test --allow-env supabase/functions/me/
 // (--allow-env: the tests set/unset ME_ALLOWED_ORIGINS per case.)
 
+import { BIG_PAYLOAD, gunzipText } from "../_shared/gzip-test-helpers.ts";
 import { handler, json } from "./handler.ts";
 
 const ORIGIN = "https://www.oddsbuddy.us";
@@ -146,7 +147,6 @@ Deno.test("GET with no x-user-token returns 401", async () => {
 /* ================= gzip (HIP-99) ================= */
 
 const GZIP_URL = "https://example.supabase.co/functions/v1/me";
-const BIG_PAYLOAD = { data: "x".repeat(2048) };
 
 function withOrigins<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
   const previous = Deno.env.get("ME_ALLOWED_ORIGINS");
@@ -156,11 +156,6 @@ function withOrigins<T>(value: string | undefined, fn: () => Promise<T>): Promis
     if (previous === undefined) Deno.env.delete("ME_ALLOWED_ORIGINS");
     else Deno.env.set("ME_ALLOWED_ORIGINS", previous);
   });
-}
-
-async function gunzipText(res: Response): Promise<string> {
-  const stream = res.body!.pipeThrough(new DecompressionStream("gzip"));
-  return await new Response(stream).text();
 }
 
 Deno.test("HIP-99: json gzips a >=1KB body when the client accepts gzip, and gunzip is byte-identical", async () => {

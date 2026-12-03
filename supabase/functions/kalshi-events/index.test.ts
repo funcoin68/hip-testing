@@ -6,6 +6,7 @@
 // Run with: deno test --allow-env supabase/functions/kalshi-events/
 // (--allow-env: the tests set/unset KALSHI_EVENTS_ALLOWED_ORIGINS per case.)
 
+import { BIG_PAYLOAD, gunzipText } from "../_shared/gzip-test-helpers.ts";
 import {
   deriveWinner,
   filterEvents,
@@ -551,12 +552,6 @@ Deno.test("GET with SUPABASE env unset returns 500 and logs the missing var name
 /* ================= gzip (HIP-99) ================= */
 
 const GZIP_URL = "https://example.supabase.co/functions/v1/kalshi-events?league=NBA&tab=active";
-const BIG_PAYLOAD = { data: "x".repeat(2048) };
-
-async function gunzipText(res: Response): Promise<string> {
-  const stream = res.body!.pipeThrough(new DecompressionStream("gzip"));
-  return await new Response(stream).text();
-}
 
 Deno.test("HIP-99: json gzips a >=1KB body when the client accepts gzip, and gunzip is byte-identical", async () => {
   const gz = await json(
