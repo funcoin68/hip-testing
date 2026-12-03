@@ -21,7 +21,9 @@ names only — set real values in the Vercel dashboard.
 
 Under **Project Settings → Environment Variables**, add the variables listed
 in `web/.env.example` for **Production** and **Preview** (Google sign-in and
-Supabase values — see docs/google-signin-setup.md).
+Supabase values — see docs/google-signin-setup.md; note that doc's verify
+section still mentions the Basic-auth gate removed in HIP-101 — the site is
+public now).
 
 Values live only in the Vercel dashboard — never in the repo.
 
@@ -55,12 +57,22 @@ pull/build/deploy).
 
 - **stage 8b (`stage8b-qa-evidence.yml`)** — ticket branches with a
   `web/package.json` resolve to `vercel` staging mode: the branch preview is
-  built and deployed on every QA-evidence run, and the smoke step asserts the
-  public-site contract (HTTP 200 unauthenticated, no `WWW-Authenticate`
-  header).
+  built and deployed on every QA-evidence run.
 - **stage 9b (`stage9b-deploy-prod.yml`)** — every merge to `main` (or manual
-  re-dispatch) builds `web/` from the repo and deploys to production, then runs
-  the same 200 smoke contract against the prod URL.
+  re-dispatch) builds `web/` from the repo and deploys to production.
+
+> **Human follow-up required — workflows are human-owned, not changed here.**
+> The smoke steps in both workflows still assert the old Basic-auth contract
+> (unauthenticated → HTTP 401) and read the `BASIC_AUTH_USER` /
+> `BASIC_AUTH_PASSWORD` secrets. Before the first QA-evidence run or
+> merge-to-main deploy after this change, a human must update both smoke
+> steps to the public-site contract (HTTP 200 unauthenticated, no
+> `WWW-Authenticate` header) — or set the `SMOKE_COMMAND` repo variable,
+> which both steps honor as an override — otherwise those runs go red.
+>
+> Once the middleware is gone the `BASIC_AUTH_USER` / `BASIC_AUTH_PASSWORD`
+> credentials have no consumer: delete them from GitHub Actions secrets and
+> from the Vercel dashboard so no stale credential pair lingers.
 
 Required GitHub configuration (Settings → Secrets and variables → Actions):
 
