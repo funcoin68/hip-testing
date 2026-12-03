@@ -1174,6 +1174,9 @@ function MobileLegalMenu({ onClose }: { onClose: () => void }) {
         <Link href="/privacy" role="menuitem" onClick={onClose}>
           Privacy Policy
         </Link>
+        <Link href="/methodology" role="menuitem" onClick={onClose}>
+          Methodology
+        </Link>
         <a
           href={X_URL}
           target="_blank"
@@ -1573,6 +1576,7 @@ export default function App() {
           <div className="ws-aside-legal">
             <Link href="/terms">Terms of Service</Link>
             <Link href="/privacy">Privacy Policy</Link>
+            <Link href="/methodology">Methodology</Link>
             <XFollowLink />
           </div>
         </aside>
