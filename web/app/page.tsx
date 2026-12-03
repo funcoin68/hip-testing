@@ -781,7 +781,7 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
         </p>
         <XFollowLink />
         <a href="mailto:support@oddsbuddy.us" className="ws-mail">
-          Contact us
+          Contact us support@oddsbuddy.us
         </a>
       </div>
       <div className="ws-cards">
