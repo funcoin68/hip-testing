@@ -382,3 +382,98 @@ Deno.test("a response at the 1000-row PostgREST cap is warned as truncated", asy
     }
   });
 });
+
+/* ================= gzip (HIP-99) ================= */
+
+async function gunzipText(res: Response): Promise<string> {
+  const stream = res.body!.pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).text();
+}
+
+// 20 real-shaped rows: the serialized trade list is ~1.3KB, over the 1KB
+// compression threshold.
+const MANY_ROWS: WhaleTradeRow[] = Array.from({ length: 20 }, (_, i) => ({
+  ...ROW_AWAY_YES,
+  id: i + 1,
+  ts_ms: 1_000 + i,
+}));
+
+Deno.test("HIP-99: a >=1KB body with Accept-Encoding: gzip is gzipped and gunzips byte-identically to the plain response", async () => {
+  await withSupabaseEnv(async () => {
+    const { h } = stubbedHandler({ trades: MANY_ROWS });
+    const gz = await h(
+      new Request(`${URL_}?event=${TICKER}`, { headers: { "Accept-Encoding": "gzip" } }),
+    );
+    if (gz.status !== 200) {
+      throw new Error(`expected 200, got ${gz.status}`);
+    }
+    if (gz.headers.get("Content-Encoding") !== "gzip") {
+      throw new Error(`expected Content-Encoding: gzip, got ${gz.headers.get("Content-Encoding")}`);
+    }
+    if (!(gz.headers.get("Vary") ?? "").includes("Accept-Encoding")) {
+      throw new Error(`expected Vary to include Accept-Encoding, got ${gz.headers.get("Vary")}`);
+    }
+    const plain = await h(new Request(`${URL_}?event=${TICKER}`));
+    if (plain.headers.has("Content-Encoding")) {
+      throw new Error("expected no Content-Encoding without Accept-Encoding");
+    }
+    const [gunzipped, plainText] = await Promise.all([gunzipText(gz), plain.text()]);
+    if (gunzipped !== plainText) {
+      throw new Error("expected gunzipped body to equal the uncompressed body");
+    }
+  });
+});
+
+Deno.test("HIP-99: a >=1KB body without Accept-Encoding is served plain", async () => {
+  await withSupabaseEnv(async () => {
+    const { h } = stubbedHandler({ trades: MANY_ROWS });
+    const res = await h(new Request(`${URL_}?event=${TICKER}`));
+    if (res.headers.has("Content-Encoding")) {
+      throw new Error(`expected no Content-Encoding, got ${res.headers.get("Content-Encoding")}`);
+    }
+    const body = await res.json();
+    if (!Array.isArray(body) || body.length !== 20) {
+      throw new Error(`expected the plain 20-trade body, got ${JSON.stringify(body).slice(0, 120)}`);
+    }
+  });
+});
+
+Deno.test("HIP-99: a <1KB body is uncompressed even when the client accepts gzip", async () => {
+  await withSupabaseEnv(async () => {
+    const { h } = stubbedHandler({ trades: [] }); // "[]" is 2 bytes
+    const res = await h(
+      new Request(`${URL_}?event=${TICKER}`, { headers: { "Accept-Encoding": "gzip" } }),
+    );
+    if (res.headers.has("Content-Encoding")) {
+      throw new Error(`expected no Content-Encoding under 1KB, got ${res.headers.get("Content-Encoding")}`);
+    }
+    if (await res.text() !== "[]") {
+      throw new Error("expected the plain empty-trades body");
+    }
+  });
+});
+
+Deno.test("HIP-99: an allowlisted origin keeps ACAO and gains Vary: Origin, Accept-Encoding", async () => {
+  await withSupabaseEnv(() =>
+    withOrigins(ORIGIN, async () => {
+      const { h } = stubbedHandler({ trades: MANY_ROWS });
+      const res = await h(
+        new Request(`${URL_}?event=${TICKER}`, {
+          headers: { "Accept-Encoding": "gzip", Origin: ORIGIN },
+        }),
+      );
+      if (res.headers.get("Access-Control-Allow-Origin") !== ORIGIN) {
+        throw new Error(
+          `expected ACAO ${ORIGIN} unchanged, got ${res.headers.get("Access-Control-Allow-Origin")}`,
+        );
+      }
+      if (res.headers.get("Vary") !== "Origin, Accept-Encoding") {
+        throw new Error(`expected Vary: Origin, Accept-Encoding, got ${res.headers.get("Vary")}`);
+      }
+      if (res.headers.get("Content-Encoding") !== "gzip") {
+        throw new Error(`expected Content-Encoding: gzip, got ${res.headers.get("Content-Encoding")}`);
+      }
+      await res.body!.cancel(); // drain
+    })
+  );
+});

@@ -25,6 +25,7 @@
 // `Cache-Control: max-age=300`.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { jsonBodyResponse } from "../_shared/compress.ts";
 
 const LEAGUES = ["NBA", "NFL", "CFB"] as const;
 type League = (typeof LEAGUES)[number];
@@ -64,18 +65,18 @@ export function corsHeaders(req: Request): Record<string, string> {
   return headers;
 }
 
-function respondWithBody(body: string, status: number, req: Request): Response {
-  return new Response(body, {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": CACHE_CONTROL,
-      ...corsHeaders(req),
-    },
+// HIP-99: the shared helper decides compression per request, so the single
+// cached UNCOMPRESSED body (see the cache below) correctly serves both
+// Accept-Encoding variants. Cache-Control passes through unchanged.
+function respondWithBody(body: string, status: number, req: Request): Promise<Response> {
+  return jsonBodyResponse(body, status, req, {
+    "Content-Type": "application/json",
+    "Cache-Control": CACHE_CONTROL,
+    ...corsHeaders(req),
   });
 }
 
-function json(body: unknown, status: number, req: Request): Response {
+function json(body: unknown, status: number, req: Request): Promise<Response> {
   return respondWithBody(JSON.stringify(body), status, req);
 }
 

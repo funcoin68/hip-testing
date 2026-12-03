@@ -15,6 +15,7 @@
 // (the same testability trick as whale-trades' normalizeWhaleTrade).
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { jsonBodyResponse } from "../_shared/compress.ts";
 
 const LEAGUES = new Set(["NBA", "NFL", "CFB"]);
 
@@ -207,10 +208,12 @@ export function corsHeaders(req: Request): Record<string, string> {
   return headers;
 }
 
-function json(body: unknown, status: number, req: Request): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json", ...corsHeaders(req) },
+// Exported for the HIP-99 tests: the response-construction seam (gzip over
+// 1KB via the shared helper; CORS headers untouched).
+export function json(body: unknown, status: number, req: Request): Promise<Response> {
+  return jsonBodyResponse(JSON.stringify(body), status, req, {
+    "Content-Type": "application/json",
+    ...corsHeaders(req),
   });
 }
 

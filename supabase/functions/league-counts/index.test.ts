@@ -361,3 +361,56 @@ Deno.test("AC3: Cache-Control: max-age=300 is set on 200, 500, 405, and 204 resp
     }
   }
 });
+
+/* ================= gzip (HIP-99) ================= */
+
+Deno.test("HIP-99: the sub-1KB counts body is never gzipped, and Cache-Control stays max-age=300", async () => {
+  await withSupabaseEnv(async () => {
+    const h = createLeagueCountsHandler({ fetchCounts: () => Promise.resolve(COUNTS) });
+    const res = await h(new Request(URL_, { headers: { "Accept-Encoding": "gzip" } }));
+    if (res.headers.has("Content-Encoding")) {
+      throw new Error(
+        `expected no Content-Encoding for a <1KB body, got ${res.headers.get("Content-Encoding")}`,
+      );
+    }
+    if (res.headers.get("Cache-Control") !== "max-age=300") {
+      throw new Error(`expected Cache-Control: max-age=300, got ${res.headers.get("Cache-Control")}`);
+    }
+    const body = JSON.parse(await res.text());
+    if (body.NBA?.active !== 3 || body.CFB?.live !== 2) {
+      throw new Error(`expected the plain counts body, got ${JSON.stringify(body)}`);
+    }
+  });
+});
+
+Deno.test("HIP-99: one cache entry serves both Accept-Encoding variants byte-identically", async () => {
+  await withSupabaseEnv(async () => {
+    let calls = 0;
+    const h = createLeagueCountsHandler({
+      fetchCounts: () => {
+        calls += 1;
+        return Promise.resolve(COUNTS);
+      },
+    });
+    // First request (with AE) populates the cache; the next two are hits,
+    // one without AE and one with it.
+    const fresh = await h(new Request(URL_, { headers: { "Accept-Encoding": "gzip" } }));
+    const cachedPlain = await h(new Request(URL_));
+    const cachedGzip = await h(new Request(URL_, { headers: { "Accept-Encoding": "gzip" } }));
+    if (calls !== 1) {
+      throw new Error(`expected the DB fetch to run once, ran ${calls} times`);
+    }
+    const [t1, t2, t3] = await Promise.all([fresh.text(), cachedPlain.text(), cachedGzip.text()]);
+    if (t1 !== t2 || t2 !== t3) {
+      throw new Error("expected identical bodies across cache and AE variants");
+    }
+    for (const res of [fresh, cachedPlain, cachedGzip]) {
+      if (res.headers.has("Content-Encoding")) {
+        throw new Error("expected no Content-Encoding on the sub-1KB counts body");
+      }
+      if (res.headers.get("Cache-Control") !== "max-age=300") {
+        throw new Error(`expected Cache-Control: max-age=300, got ${res.headers.get("Cache-Control")}`);
+      }
+    }
+  });
+});
