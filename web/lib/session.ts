@@ -6,8 +6,7 @@
 // with payload = { sub, email, name, avatarUrl, sid, exp } — sub is the
 // Google subject id (stable user identity), sid a per-login session id minted
 // in /auth/callback. This module mints and verifies that token with Web
-// Crypto only, so it works in both the Node and Edge runtimes (same
-// constraint as middleware.ts). HMAC via crypto.subtle; verification is
+// Crypto only, so it works in both the Node and Edge runtimes. HMAC via crypto.subtle; verification is
 // timing-safe. The /me edge function ports this verification to Deno
 // (supabase/functions/me/token.ts) against the same SESSION_SECRET — the
 // payload shape and expiry rule below are a shared contract, so any change
