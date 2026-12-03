@@ -25,6 +25,7 @@ import {
   type WhaleFeedItem,
 } from '@/lib/whale-feed';
 import { leagueFromTicker } from '@/lib/ticker-league';
+import { makeTimeScale } from '@/lib/whale-chart-scale';
 import XFollowLink, { X_URL } from './x-follow-link';
 
 /* ================= types ================= */
@@ -290,7 +291,20 @@ function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
     const pad = Math.max(5 * 60e3, (tMax - tMin) * 0.04);
     const d0 = tMin - pad;
     const d1 = tMax + pad;
-    const X = (t: number) => CH.ML + ((t - d0) / (d1 - d0)) * PW;
+    // HIP-97: once the event is past its scheduled start (live or final),
+    // pin the start at the chart midpoint — pre-game trades compress into
+    // the left 50%, live trades spread over the right 50%. Finished games
+    // keep the split (their start is in the past); scheduled games and
+    // invalid start timestamps keep the linear full-width scale.
+    const split = Number.isFinite(game.scheduledStart) && Date.now() >= game.scheduledStart;
+    const { X, invert } = makeTimeScale({
+      d0,
+      d1,
+      scheduledStart: game.scheduledStart,
+      split,
+      xLeft: CH.ML,
+      xRight: CH.W - CH.MR,
+    });
     const maxAmt = Math.max(...trades.map((t) => t.amount));
     const amtMax = niceCeil(maxAmt * 1.05);
     const yA = (a: number) => (a / amtMax) * HALF;
@@ -314,13 +328,13 @@ function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
     const amtTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => f * amtMax);
     const xTicks: number[] = [];
     for (let i = 0; i <= 6; i++) xTicks.push(d0 + ((d1 - d0) * i) / 6);
-    return { X, yA, xSched, barW, awayPath, homePath, amtTicks, xTicks, d0, d1, amtMax };
+    return { X, invert, yA, xSched, barW, awayPath, homePath, amtTicks, xTicks, d0, d1, amtMax };
   }, [game, trades]);
 
   function onMove(e: React.MouseEvent<SVGSVGElement>) {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = ((e.clientX - rect.left) / rect.width) * CH.W;
-    const t0 = model.d0 + ((sx - CH.ML) / PW) * (model.d1 - model.d0);
+    const t0 = model.invert(sx);
     let best: WhaleTrade | null = null;
     let bd = Infinity;
     for (const t of trades) {
