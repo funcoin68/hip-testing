@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { Analytics } from "@vercel/analytics/next";
 import Link from "next/link";
+import { NavTracker } from "./close-button";
 import XFollowLink from "./x-follow-link";
 import "./globals.css";
 
@@ -22,6 +23,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <body>
+        <NavTracker />
         {children}
         <footer className="ws-footer">
           <Link href="/terms">Terms of Service</Link>
