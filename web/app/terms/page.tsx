@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import CloseButton from "../close-button";
 
 export const metadata: Metadata = {
   title: "Terms of Service · WhaleSonar",
@@ -9,6 +10,7 @@ export const metadata: Metadata = {
 export default function TermsPage() {
   return (
     <main className="ws-legal">
+      <CloseButton />
       <h1>Terms of Service</h1>
       <p className="ws-legal-updated">Last updated: December 1, 2026</p>
 

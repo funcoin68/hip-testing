@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import CloseButton from "../close-button";
 
 export const metadata: Metadata = {
   title: "Methodology · WhaleSonar",
@@ -9,6 +10,7 @@ export const metadata: Metadata = {
 export default function MethodologyPage() {
   return (
     <main className="ws-legal">
+      <CloseButton />
       <h1>Methodology</h1>
 
       <h2>Data source</h2>
