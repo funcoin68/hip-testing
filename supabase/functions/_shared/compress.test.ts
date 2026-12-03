@@ -43,6 +43,9 @@ Deno.test("acceptsGzip: token match, wildcard, q=0 refusal, absent header", () =
     ["gzip;q=0", false], // q=0 is an explicit refusal
     ["gzip;q=0.0", false],
     ["*;q=0", false],
+    ["gzip;q=0, *", false], // explicit refusal wins over the wildcard (RFC 9110 §12.5.3)
+    ["*, gzip;q=0", false], // wildcard does not override an explicit refusal
+    ["*;q=0, gzip", true], // explicit acceptance wins over a wildcard refusal
     ["br", false], // br only: no gzip token
     ["identity", false],
     [undefined, false],

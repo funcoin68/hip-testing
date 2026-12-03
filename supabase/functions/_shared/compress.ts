@@ -23,20 +23,23 @@ export const GZIP_MIN_BYTES = 1024;
 
 // Parse the request's Accept-Encoding for a usable gzip token: an exact
 // `gzip` match or the `*` wildcard, with `;q=0` honored as an explicit
-// refusal. Deterministic string parsing — no header value is trusted beyond
-// the token/q grammar.
+// refusal. Per RFC 9110 §12.5.3 an explicit coding match takes precedence
+// over the wildcard, so `gzip;q=0, *` still refuses gzip. Deterministic
+// string parsing — no header value is trusted beyond the token/q grammar.
 export function acceptsGzip(req: Request): boolean {
   const header = req.headers.get("accept-encoding");
   if (!header) return false;
+  let wildcard = false;
   for (const entry of header.split(",")) {
     const [token, ...params] = entry.trim().split(";");
     const coding = token.trim().toLowerCase();
     if (coding !== "gzip" && coding !== "*") continue;
     const qParam = params.map((p) => p.trim()).find((p) => /^q=/i.test(p));
-    if (qParam !== undefined && Number(qParam.slice(2)) === 0) continue;
-    return true;
+    const refused = qParam !== undefined && Number(qParam.slice(2)) === 0;
+    if (coding === "gzip") return !refused; // explicit coding wins over '*'
+    if (!refused) wildcard = true;
   }
-  return false;
+  return wildcard;
 }
 
 // Response's BodyInit requires an ArrayBuffer-backed view (TS 5.7+ generic
