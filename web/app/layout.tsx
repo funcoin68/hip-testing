@@ -26,6 +26,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <footer className="ws-footer">
           <Link href="/terms">Terms of Service</Link>
           <Link href="/privacy">Privacy Policy</Link>
+          <Link href="/methodology">Methodology</Link>
           <XFollowLink />
         </footer>
         <Analytics />
