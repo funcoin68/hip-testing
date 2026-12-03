@@ -69,6 +69,14 @@ a{color:inherit;text-decoration:none}
 .ws-main{flex:1;min-width:0;padding-bottom:76px}
 @media(min-width:1024px){.ws-main{padding-bottom:0}}
 
+/* HIP-105: on desktop the events list is the scroll container; the
+   left-hand panel never moves. Mobile (<1024px) keeps page scroll. */
+@media(min-width:1024px){
+  .ws-app{height:100dvh;overflow:hidden}
+  .ws-body{min-height:0}
+  .ws-main{overflow-y:auto}
+}
+
 /* ---------- mobile tab bar ---------- */
 .ws-tabbar{position:fixed;bottom:0;left:0;right:0;z-index:40;display:flex;gap:8px;padding:8px;background:rgba(5,8,16,.95);backdrop-filter:blur(8px);border-top:1px solid var(--border)}
 @media(min-width:1024px){.ws-tabbar{display:none}}
