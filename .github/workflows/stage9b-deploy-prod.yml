@@ -105,10 +105,10 @@ jobs:
 
       - name: Preconditions
         # 2026-11-29: web/ is Next.js — it reads env at RUNTIME from the Vercel
-        # project (no VITE_* baking; that was the old Vite-plan shape). The
-        # BASIC_AUTH_USER/PASSWORD the middleware needs must be set for
-        # Production in the Vercel dashboard (docs/vercel-deploy.md §3); the
-        # fail-closed smoke below proves the gate holds either way.
+        # project (no VITE_* baking; that was the old Vite-plan shape).
+        # HIP-101: the site is PUBLIC (middleware.ts removed) — no auth env
+        # needed; the smoke below asserts the public contract (200, no
+        # WWW-Authenticate).
         run: |
           missing=()
           [ -z "${VERCEL_TOKEN:-}" ] && missing+=("VERCEL_TOKEN (secret)")
@@ -156,33 +156,33 @@ jobs:
         env:
           ENV_URL: ${{ needs.vercel-prod.outputs.url }}
           SMOKE_COMMAND: ${{ vars.SMOKE_COMMAND }}
-          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}         # must match the Vercel dashboard values
-          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }} # optional: without them only the 401 path is asserted
         run: |
           if [ -n "${SMOKE_COMMAND:-}" ]; then
             eval "$SMOKE_COMMAND"   # explicit override = you own the auth
             exit 0
           fi
-          # 2026-11-29: web/ is behind basic-auth middleware (fail-closed), so
-          # the old anonymous curl could never pass. Contract:
-          #   1. NO credentials -> HTTP 401 (prod alias can take a few seconds
-          #      to propagate — retry until we get ANY HTTP status)
-          #   2. BASIC_AUTH_* secrets set -> authenticated request -> HTTP 200
+          # HIP-101: web/middleware.ts removed — the site is PUBLIC. Contract:
+          #   1. unauthenticated -> HTTP 200 (prod alias can take a few
+          #      seconds to propagate — retry until we get ANY HTTP status)
+          #   2. NO WWW-Authenticate header — a gate creeping back in is a
+          #      regression, fail loudly
+          #   3. body non-empty
           CODE=""
           for i in 1 2 3 4 5; do
             CODE=$(curl -s -o /dev/null -w "%{http_code}" "$ENV_URL" || echo 000)
             case "$CODE" in 2??|3??|4??) break ;; esac
             echo "attempt $i: no HTTP response yet ($CODE), retrying in 5s..."; sleep 5
           done
-          echo "unauthenticated -> HTTP $CODE (expect 401)"
-          [ "$CODE" = "401" ] || { echo "::error::fail-open! expected 401 without credentials, got '$CODE'"; exit 1; }
-          if [ -n "${BASIC_AUTH_USER:-}" ] && [ -n "${BASIC_AUTH_PASSWORD:-}" ]; then
-            curl -fsSL --retry 5 --retry-delay 5 -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "$ENV_URL" -o /tmp/prod-root.html
-            test -s /tmp/prod-root.html
-            head -c 500 /tmp/prod-root.html
-          else
-            echo "::notice::BASIC_AUTH_USER/PASSWORD secrets unset - authenticated-200 check skipped (set them to tighten this gate)"
+          echo "unauthenticated -> HTTP $CODE (expect 200)"
+          [ "$CODE" = "200" ] || { echo "::error::expected HTTP 200 from the public site, got '$CODE'"; exit 1; }
+          HEADERS=$(curl -sI --retry 5 --retry-delay 5 "$ENV_URL" || true)
+          if printf '%s\n' "$HEADERS" | grep -qi '^WWW-Authenticate:'; then
+            echo "::error::WWW-Authenticate header present — an auth gate crept back in (HIP-101 made the site public)"
+            exit 1
           fi
+          curl -fsSL --retry 5 --retry-delay 5 "$ENV_URL" -o /tmp/prod-root.html
+          test -s /tmp/prod-root.html
+          head -c 500 /tmp/prod-root.html
 
       - name: Ping Slack
         if: always() && env.SLACK_WEBHOOK_URL != ''

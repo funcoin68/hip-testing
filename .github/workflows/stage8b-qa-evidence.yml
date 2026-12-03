@@ -38,9 +38,9 @@ jobs:
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
       SUPABASE_STAGING_REF: ${{ vars.SUPABASE_STAGING_REF }}
-      # 2026-11-29: no VITE_* here — web/ is Next.js; env vars (incl. the
-      # BASIC_AUTH_* the middleware reads) live in the Vercel project
-      # settings and are read at RUNTIME. Nothing is baked at build time.
+      # 2026-11-29: no VITE_* here — web/ is Next.js; env vars live in the
+      # Vercel project settings and are read at RUNTIME. Nothing is baked at
+      # build time. HIP-101: none are auth-related — the site is public.
     steps:
       - uses: actions/checkout@v4
         with: { ref: "agent/${{ inputs.ticket_key }}" }
@@ -112,8 +112,8 @@ jobs:
         # (the dashboard "Root Directory = web" setting only applies to
         # git-connected builds). VERCEL_ORG_ID/VERCEL_PROJECT_ID in the job
         # env link the project without a .vercel/ directory. Runtime env
-        # (incl. BASIC_AUTH_*) comes from the Vercel project's Preview
-        # settings — set BASIC_AUTH_USER/PASSWORD for Preview in the dashboard.
+        # comes from the Vercel project's Preview settings (HIP-101: the
+        # site is public — no auth vars needed).
         run: |
           cd web
           npx vercel build --yes --token "$VERCEL_TOKEN"
@@ -178,8 +178,6 @@ jobs:
         env:
           ENV_URL: ${{ needs.deploy-staging.outputs.url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # bug #31: coverage_delta.py hits the PR API
-          BASIC_AUTH_USER: ${{ secrets.BASIC_AUTH_USER }}         # must match the Vercel dashboard values
-          BASIC_AUTH_PASSWORD: ${{ secrets.BASIC_AUTH_PASSWORD }} # optional: tightens the gate to also assert 200
         run: |
           if [ "$ENV_URL" = "local" ]; then
             # No staging environment: local smoke = full test suite + lint on
@@ -200,23 +198,25 @@ jobs:
             # exit 2, tests never executed).
             { ${{ vars.TEST_COMMAND || 'pytest' }} && ${{ vars.LINT_COMMAND || 'ruff check .' }} ; } 2>&1 | tee /tmp/evidence/smoke.log
           else
-            # 2026-11-29: web/ sits behind basic-auth middleware (fail-closed),
-            # so the old anonymous-curl default could never pass. Contract:
-            #   1. NO credentials -> HTTP 401 (middleware fails closed)
-            #   2. BASIC_AUTH_* secrets set -> authenticated request -> HTTP 200
-            # The secrets must MATCH the Vercel dashboard values (second copy
-            # exists only so CI can assert the 200 path).
+            # HIP-101: web/middleware.ts removed — the site is PUBLIC. Contract:
+            #   1. unauthenticated -> HTTP 200
+            #   2. NO WWW-Authenticate header — a gate creeping back in is a
+            #      regression, fail loudly
+            #   3. body non-empty (tee'd to smoke.log for the evidence zip)
             if [ -n "${SMOKE_COMMAND:-}" ]; then
-              eval "$SMOKE_COMMAND" | tee /tmp/evidence/smoke.log   # explicit override = you own the auth
+              eval "$SMOKE_COMMAND" | tee /tmp/evidence/smoke.log   # explicit override = you own the checks
             else
               CODE=$(curl -s -o /dev/null -w "%{http_code}" --retry 5 --retry-delay 3 "$ENV_URL" || echo 000)
-              echo "unauthenticated -> HTTP $CODE (expect 401)" | tee /tmp/evidence/smoke.log
-              [ "$CODE" = "401" ] || { echo "::error::fail-open! expected 401 without credentials, got $CODE"; exit 1; }
-              if [ -n "${BASIC_AUTH_USER:-}" ] && [ -n "${BASIC_AUTH_PASSWORD:-}" ]; then
-                curl -sfL --retry 5 --retry-delay 3 -u "$BASIC_AUTH_USER:$BASIC_AUTH_PASSWORD" "$ENV_URL" | tee -a /tmp/evidence/smoke.log
-              else
-                echo "::notice::BASIC_AUTH_USER/PASSWORD secrets unset - authenticated-200 check skipped (set them to tighten this gate)" | tee -a /tmp/evidence/smoke.log
+              echo "unauthenticated -> HTTP $CODE (expect 200)" | tee /tmp/evidence/smoke.log
+              [ "$CODE" = "200" ] || { echo "::error::expected HTTP 200 from the public site, got $CODE" | tee -a /tmp/evidence/smoke.log; exit 1; }
+              curl -s --retry 5 --retry-delay 3 -D /tmp/evidence/smoke-headers.txt -o /tmp/evidence/smoke-body.html "$ENV_URL"
+              cat /tmp/evidence/smoke-headers.txt >> /tmp/evidence/smoke.log
+              if grep -qi '^WWW-Authenticate:' /tmp/evidence/smoke-headers.txt; then
+                echo "::error::WWW-Authenticate header present — an auth gate crept back in (HIP-101 made the site public)" | tee -a /tmp/evidence/smoke.log
+                exit 1
               fi
+              test -s /tmp/evidence/smoke-body.html || { echo "::error::smoke body empty" | tee -a /tmp/evidence/smoke.log; exit 1; }
+              head -c 500 /tmp/evidence/smoke-body.html | tee -a /tmp/evidence/smoke.log
             fi
           fi
           python scripts/coverage_delta.py --pr "${{ inputs.pr_number }}" > /tmp/evidence/coverage.md
