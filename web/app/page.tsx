@@ -780,6 +780,9 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
           priced on one tape. Expand any game to see when money moved and how much.
         </p>
         <XFollowLink />
+        <a href="mailto:support@oddsbuddy.us" className="ws-mail">
+          Contact us
+        </a>
       </div>
       <div className="ws-cards">
         <button className="ws-card" onClick={() => goLeague({ kind: 'league', league: 'NBA' })}>
