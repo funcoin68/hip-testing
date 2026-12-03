@@ -1889,3 +1889,191 @@ def test_cfb_event_url_falls_back_to_the_constructed_kalshi_url(
     )
     (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.CFB)
     assert record.url == "https://kalshi.com/markets/kxncaafgame/kxncaafgame-26dec05texuga"
+
+
+# --- HIP-95: FCS scoreboard fetch (ESPN groups=81) alongside the default ---
+
+# The nine 2026-12-05 KXNCAAFGAME events from the report, with the away/home
+# ESPN abbreviations and start times verified live against the ESPN FCS
+# scoreboard (groups=81, dates=20261205) on 2026-12-02. Kalshi -> ESPN drift:
+# PEAY -> APSU (Austin Peay), TARL -> TAR (Tarleton); all other codes match.
+_FCS_NINE = [
+    ("KXNCAAFGAME-26DEC05TNTCYSU", "TNTC", "YSU", "2026-12-05T17:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05UNDMER", "UND", "MER", "2026-12-05T17:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05AAMUPV", "AAMU", "PV", "2026-12-05T19:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05LEHSFA", "LEH", "SFA", "2026-12-05T19:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05PEAYLAM", "APSU", "LAM", "2026-12-05T19:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05HARVMTST", "HARV", "MTST", "2026-12-05T20:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05WEBSDST", "WEB", "SDST", "2026-12-05T20:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05MONTTARL", "MONT", "TAR", "2026-12-05T21:00:00+00:00"),
+    ("KXNCAAFGAME-26DEC05NAUSDAK", "NAU", "SDAK", "2026-12-06T03:00:00+00:00"),  # 22:00 ET Dec 5
+]
+
+
+def _cfb_two_scoreboard_pages(fcs_games: list) -> list:
+    """12 ESPN pages in CFB request order — per ET date, the default
+    scoreboard page then the FCS (groups=81) page. The stub serves pages in
+    request order without matching the ``dates=`` param; matching is by each
+    entry's own start date, so all FCS games ride on the first FCS page.
+    """
+    pages = []
+    for i in range(6):
+        pages.append(_espn_page([]))  # default scoreboard
+        pages.append(_espn_page(fcs_games if i == 0 else []))
+    return pages
+
+
+def test_cfb_scan_matches_all_nine_fcs_events_against_both_scoreboards(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """AC1: one CFB scan run matches all nine reported 2026-12-05 KXNCAAFGAME
+    events against the merged default + FCS (groups=81) ESPN scoreboards —
+    every event gets a non-null espn_start_ts, the correct ordered away/home
+    teams, and no "no matching ESPN game" warning."""
+    events = [_cfb_event(ticker, "Away at Home") for ticker, *_ in _FCS_NINE]
+    market_tickers = [f"M-{i}" for i in range(len(_FCS_NINE))]
+    _stub_urlopen(
+        monkeypatch,
+        _nfl_pages(events, market_tickers),  # same page shape; only the series differs
+        espn_page=_cfb_two_scoreboard_pages(
+            [(away, home, start) for _, away, home, start in _FCS_NINE]
+        ),
+    )
+    _capture_sleep(monkeypatch)
+    records = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.CFB)
+    assert len(records) == 9
+    by_ticker = {record.event_ticker: record for record in records}
+    for ticker, away, home, start in _FCS_NINE:
+        record = by_ticker[ticker]
+        assert record.espn_start_ts == start, ticker
+        assert (record.away_team, record.home_team) == (away, home), ticker
+    assert "no matching ESPN game" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "away", "home"),
+    [
+        ("KXNFLGAME-26DEC06NOCAR", "NO", "CAR"),
+        ("KXNFLGAME-26DEC06DENNYJ", "DEN", "NYJ"),
+        ("KXNFLGAME-26DEC06LACLV", "LAC", "LV"),
+        ("KXNFLGAME-26DEC06TENDET", "TEN", "DET"),
+    ],
+)
+def test_nfl_multi_code_tickers_resolve_away_home_and_match_espn(
+    monkeypatch: pytest.MonkeyPatch, event_ticker: str, away: str, home: str
+) -> None:
+    """AC3: multi-code concatenated NFL tickers (2+3, 3+3, 3+2 shapes)
+    resolve to the correct ordered away/home teams and match a stubbed NFL
+    scoreboard game end to end."""
+    _stub_urlopen(
+        monkeypatch,
+        _nfl_pages([_nfl_event(event_ticker, "Away at Home")], ["M-ML"]),
+        espn_page=_espn_page([(away, home, "2026-12-06T18:00:00Z")]),
+    )
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.NFL)
+    assert (record.away_team, record.home_team) == (away, home)
+    assert record.espn_start_ts == "2026-12-06T18:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "away", "home", "start"),
+    [
+        ("KXNCAAFGAME-26DEC05HARVMTST", "HARV", "MTST", "2026-12-05T20:00:00+00:00"),
+        ("KXNCAAFGAME-26DEC05NAUSDAK", "NAU", "SDAK", "2026-12-06T03:00:00+00:00"),
+    ],
+)
+def test_fcs_ticker_shapes_resolve_away_home_against_the_stubbed_fcs_page(
+    monkeypatch: pytest.MonkeyPatch, event_ticker: str, away: str, home: str, start: str
+) -> None:
+    """AC3: the FCS ticker shapes that previously warned resolve to the
+    correct ordered away/home teams and match a game served on the stubbed
+    FCS (groups=81) page."""
+    _stub_urlopen(
+        monkeypatch,
+        _nfl_pages([_cfb_event(event_ticker, "Away at Home")], ["M-ML"]),
+        espn_page=_cfb_two_scoreboard_pages([(away, home, start)]),
+    )
+    _capture_sleep(monkeypatch)
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.CFB)
+    assert (record.away_team, record.home_team) == (away, home)
+    assert record.espn_start_ts == start
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "espn_pair"),
+    [
+        # Kalshi -> ESPN FCS drift verified 2026-12-02 against the ESPN FCS
+        # scoreboard (groups=81, dates=20261205): PEAY -> APSU, TARL -> TAR.
+        ("KXNCAAFGAME-26DEC05PEAYLAM", frozenset({"APSU", "LAM"})),
+        ("KXNCAAFGAME-26DEC05MONTTARL", frozenset({"MONT", "TAR"})),
+    ],
+)
+def test_cfb_fcs_kalshi_codes_map_to_espn_abbreviations(
+    event_ticker: str, espn_pair: frozenset
+) -> None:
+    """AC3: the FCS drift map feeds ESPN matching — a CFB ticker whose Kalshi
+    code differs from ESPN's FCS abbreviation still matches the right game."""
+    matchup = nba_scanner._kalshi_matchup(event_ticker, nba_scanner.CFB)
+    assert matchup is not None
+    assert matchup[1] == espn_pair
+
+
+def test_cfb_scan_fetches_the_fcs_scoreboard_alongside_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC1: a CFB scan issues, per ET date, the default college-football
+    scoreboard request plus the FCS (groups=81) request — 12 requests over
+    the 6-day window, each carrying exactly one ``dates=`` value."""
+    espn_requests: list = []
+    _stub_urlopen(monkeypatch, [], espn_requests=espn_requests)
+    assert nba_scanner.fetch_espn_games(NOW, nba_scanner.CFB) == {}
+    assert len(espn_requests) == 12
+    default_urls = [
+        r.full_url
+        for r in espn_requests
+        if r.full_url.startswith(f"{nba_scanner.ESPN_NCAAF_SCOREBOARD_URL}?dates=")
+    ]
+    fcs_urls = [
+        r.full_url
+        for r in espn_requests
+        if r.full_url.startswith(f"{nba_scanner.ESPN_NCAAF_FCS_SCOREBOARD_URL}&dates=")
+    ]
+    assert len(default_urls) == 6
+    assert len(fcs_urls) == 6
+    assert "groups=81" in nba_scanner.ESPN_NCAAF_FCS_SCOREBOARD_URL
+    for request in espn_requests:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.full_url).query)
+        (value,) = query["dates"]
+        assert len(value) == 8 and value.isdigit()
+
+
+def test_nba_and_nfl_scans_issue_no_extra_scoreboard_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The FCS fetch is CFB-only: NBA and NFL scans still issue exactly one
+    scoreboard request per ET date."""
+    for league in (nba_scanner.NBA, nba_scanner.NFL):
+        espn_requests: list = []
+        _stub_urlopen(monkeypatch, [], espn_requests=espn_requests)
+        nba_scanner.fetch_espn_games(NOW, league)
+        assert len(espn_requests) == 6
+        assert all("groups=" not in r.full_url for r in espn_requests)
+
+
+def test_cfb_event_with_no_counterpart_on_either_scoreboard_still_warns(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """AC4: the "no matching ESPN game" warning is retained — a CFB event
+    absent from both the default and the FCS scoreboard still warns and
+    keeps espn_start_ts None."""
+    _stub_urlopen(
+        monkeypatch,
+        _nfl_pages([_cfb_event("KXNCAAFGAME-26DEC05TEXUGA", "Texas vs Georgia")], ["M-ML"]),
+        espn_page=_cfb_two_scoreboard_pages([]),
+    )
+    _capture_sleep(monkeypatch)
+    (record,) = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.CFB)
+    assert record.espn_start_ts is None
+    assert "no matching ESPN game for Kalshi event KXNCAAFGAME-26DEC05TEXUGA" in (
+        capsys.readouterr().err
+    )
