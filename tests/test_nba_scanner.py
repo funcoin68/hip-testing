@@ -669,42 +669,56 @@ def test_one_failing_date_raises_espn_fetch_error(monkeypatch: pytest.MonkeyPatc
     assert len(espn_requests) == 2  # stopped at the failing date
 
 
-def test_espn_entry_without_competitor_abbreviations_raises(
-    monkeypatch: pytest.MonkeyPatch,
+def test_espn_entry_without_competitor_abbreviations_is_skipped_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    """The single-error-seam contract covers the new payload shape: a game
-    without competitor team abbreviations is a malformed payload."""
-    espn_page = {"events": [{"date": "2026-11-25T02:00:00Z", "competitions": []}]}
-    _stub_urlopen(monkeypatch, [], espn_page=espn_page)
-    with pytest.raises(nba_scanner.EspnFetchError, match="matchup"):
-        nba_scanner.fetch_espn_games(NOW)
+    """A game without competitor team abbreviations is skipped with a warning
+    naming its identifiers; valid entries on the same page still parse."""
+    malformed = {"id": "401937079", "date": "2026-11-25T02:00:00Z", "competitions": []}
+    page = _espn_page([("BOS", "MIA", "2026-11-25T02:00:00Z")])
+    page["events"].insert(0, malformed)
+    _stub_urlopen(monkeypatch, [], espn_page=page)
+    games = nba_scanner.fetch_espn_games(NOW)
+    (game,) = games.values()
+    assert game.start_ts == "2026-11-25T02:00:00+00:00"
+    err = capsys.readouterr().err
+    assert "skipping unparseable ESPN scoreboard game" in err
+    assert "401937079" in err
+    assert "matchup" in err
 
 
 # --- ESPN status / end time on the record (HIP-55) ---
 
 
-def test_espn_entry_without_a_status_block_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The single-error-seam contract covers the status block: a game with no
-    status.type.name/completed is a malformed payload, never silently
-    defaulted."""
-    espn_page = {
-        "events": [
+def test_espn_entry_without_a_status_block_is_skipped_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A game with no status.type.name/completed is skipped with a warning
+    naming its identifiers, never silently defaulted; valid entries on the
+    same page still parse."""
+    malformed = {
+        "id": "401937080",
+        "name": "New York Knicks at Chicago Bulls",
+        "date": "2026-11-25T02:00:00Z",
+        "competitions": [
             {
-                "date": "2026-11-25T02:00:00Z",
-                "competitions": [
-                    {
-                        "competitors": [
-                            {"homeAway": "away", "team": {"abbreviation": "BOS"}},
-                            {"homeAway": "home", "team": {"abbreviation": "MIA"}},
-                        ]
-                    }
-                ],
+                "competitors": [
+                    {"homeAway": "away", "team": {"abbreviation": "NY"}},
+                    {"homeAway": "home", "team": {"abbreviation": "CHI"}},
+                ]
             }
-        ]
+        ],
     }
-    _stub_urlopen(monkeypatch, [], espn_page=espn_page)
-    with pytest.raises(nba_scanner.EspnFetchError, match="status"):
-        nba_scanner.fetch_espn_games(NOW)
+    page = _espn_page([("BOS", "MIA", "2026-11-25T02:00:00Z")])
+    page["events"].insert(0, malformed)
+    _stub_urlopen(monkeypatch, [], espn_page=page)
+    games = nba_scanner.fetch_espn_games(NOW)
+    (game,) = games.values()
+    assert game.start_ts == "2026-11-25T02:00:00+00:00"
+    err = capsys.readouterr().err
+    assert "skipping unparseable ESPN scoreboard game" in err
+    assert "401937080" in err
+    assert "status" in err
 
 
 def test_fetch_espn_games_returns_status_completed_and_no_end_for_pre_game(
@@ -893,21 +907,25 @@ def test_in_progress_game_with_omitted_live_fields_stays_null(
         {"scores": ("abc", "91")},  # non-numeric score
     ],
 )
-def test_malformed_live_state_raises_espn_fetch_error(
-    monkeypatch: pytest.MonkeyPatch, live: dict
+def test_malformed_live_state_is_skipped_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, live: dict
 ) -> None:
-    """The single-error-seam contract covers live state: a present but
-    wrong-typed period/clock/score is a malformed payload, never silently
-    dropped or coerced."""
-    _stub_urlopen(
-        monkeypatch,
-        [],
-        espn_page=_espn_page(
-            [("BOS", "MIA", "2026-11-24T17:00:00Z", "STATUS_IN_PROGRESS", False, None, live)]
-        ),
+    """A present but wrong-typed period/clock/score makes the entry
+    unparseable: it is skipped with a warning, never silently dropped or
+    coerced, and valid entries on the same page still parse."""
+    page = _espn_page(
+        [
+            ("BOS", "MIA", "2026-11-24T17:00:00Z"),
+            ("NY", "CHI", "2026-11-25T02:00:00Z", "STATUS_IN_PROGRESS", False, None, live),
+        ]
     )
-    with pytest.raises(nba_scanner.EspnFetchError, match="unparseable"):
-        nba_scanner.fetch_espn_games(NOW)
+    _stub_urlopen(monkeypatch, [], espn_page=page)
+    games = nba_scanner.fetch_espn_games(NOW)
+    (game,) = games.values()
+    assert game.start_ts == "2026-11-24T17:00:00+00:00"
+    err = capsys.readouterr().err
+    assert "skipping unparseable ESPN scoreboard game" in err
+    assert "unparseable" in err
 
 
 def test_match_log_line_carries_the_espn_status(
@@ -1151,6 +1169,50 @@ def test_espn_fetch_failure_logs_warning_without_raising(
         f"{REST}/markets?event_ticker=KXNBAGAME-EV1&limit=1000",
     ]
     assert sleeps == []
+
+
+def test_mixed_scoreboard_attaches_start_times_and_skips_malformed_entry(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A scoreboard page mixing one malformed game (an ESPN placeholder with
+    no real matchup, the HIP-96 shape) with a valid game does not abort the
+    batch: the event matching the valid game gets its start time, the other
+    event logs its own no-match warning, the skip warning names the malformed
+    entry's identifiers, and the aggregate fetch-failure warning never fires.
+    """
+    malformed = {
+        "id": "401937079",
+        "name": "TBD at TBD",
+        "date": "2026-11-25T02:00:00Z",
+        "competitions": [
+            {
+                "competitors": [
+                    {"homeAway": "away", "team": {"abbreviation": "TBD", "displayName": "TBD"}},
+                    {"homeAway": "home", "team": {"abbreviation": "TBD", "displayName": "TBD"}},
+                ]
+            }
+        ],
+        "status": {
+            "type": {"name": "STATUS_SCHEDULED", "completed": False},
+        },
+    }
+    page = _espn_page([("BOS", "MIA", "2026-11-25T02:00:00Z")])
+    page["events"].append(malformed)
+    _stub_urlopen(
+        monkeypatch,
+        _kalshi_pages(["KXNBAGAME-26NOV24BOSMIA", "KXNBAGAME-26NOV24NYKCHI"], ["M-1", "M-2"]),
+        espn_page=page,
+    )
+    records = nba_scanner.discover_events(REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM)
+    by_ticker = {record.event_ticker: record for record in records}
+    assert by_ticker["KXNBAGAME-26NOV24BOSMIA"].espn_start_ts == "2026-11-25T02:00:00+00:00"
+    assert by_ticker["KXNBAGAME-26NOV24NYKCHI"].espn_start_ts is None
+    err = capsys.readouterr().err
+    assert "skipping unparseable ESPN scoreboard game" in err
+    assert "401937079" in err
+    assert "TBD at TBD" in err
+    assert "no matching ESPN game for Kalshi event KXNBAGAME-26NOV24NYKCHI" in err
+    assert "ESPN start-time fetch failed" not in err
 
 
 # --- discover_events: EventRecord discovery for Supabase persistence (HIP-30) ---

@@ -721,6 +721,38 @@ def _espn_game(entry) -> tuple[date, frozenset[str], EspnGame]:
     return start.astimezone(_EASTERN).date(), pair, game
 
 
+def _describe_espn_entry(entry) -> str:
+    """Best-effort identifiers for a scoreboard entry that failed parsing —
+    ESPN event id, name, start time, and any team abbreviations/display names
+    present. Never raises: it runs on exactly the entries ``_espn_game``
+    rejected, so every extraction is defensive."""
+    if not isinstance(entry, dict):
+        return repr(entry)[:200]
+    parts = []
+    for key in ("id", "name", "date"):
+        value = entry.get(key)
+        if value is not None:
+            parts.append(f"{key}={value!r}")
+    teams = []
+    try:
+        competitors = entry["competitions"][0]["competitors"]
+    except (KeyError, IndexError, TypeError):
+        competitors = []
+    if isinstance(competitors, list):
+        for competitor in competitors:
+            team = competitor.get("team") if isinstance(competitor, dict) else None
+            if not isinstance(team, dict):
+                continue
+            for key in ("abbreviation", "displayName"):
+                value = team.get(key)
+                if isinstance(value, str) and value:
+                    teams.append(value)
+                    break
+    if teams:
+        parts.append(f"teams={teams}")
+    return ", ".join(parts) if parts else repr(entry)[:200]
+
+
 def _espn_period(status_block: dict) -> int | None:
     """The game's current period (``status.period``), or ``None`` when the
     payload omits it — absence is never fabricated into a value. A
@@ -805,8 +837,10 @@ def fetch_espn_games(
     seconds of pacing between requests; the per-date, per-URL results are
     merged. Keys are ``(et_date, frozenset({away_abbr, home_abbr}))`` —
     order-insensitive and date-constrained. Any one request failing — HTTP
-    error, timeout, connection error, malformed JSON, or a
-    missing/wrong-typed field — raises ``EspnFetchError``.
+    error, timeout, connection error, or malformed JSON — raises
+    ``EspnFetchError``. A single malformed entry (a missing/wrong-typed
+    field, e.g. an ESPN placeholder game with no real matchup) is skipped
+    with a warning naming its identifiers; the rest of the batch is kept.
     """
     start_local = now.astimezone(_EASTERN).replace(hour=0, minute=0, second=0, microsecond=0)
     games: dict[tuple[date, frozenset[str]], EspnGame] = {}
@@ -819,7 +853,15 @@ def fetch_espn_games(
             if not isinstance(entries, list):
                 raise EspnFetchError("ESPN scoreboard returned a malformed payload")
             for entry in entries:
-                et_date, pair, game = _espn_game(entry)
+                try:
+                    et_date, pair, game = _espn_game(entry)
+                except EspnFetchError as exc:
+                    print(
+                        "warning: skipping unparseable ESPN scoreboard game "
+                        f"({_describe_espn_entry(entry)}): {exc}",
+                        file=sys.stderr,
+                    )
+                    continue
                 games[(et_date, pair)] = game
             time.sleep(ESPN_REQUEST_DELAY)
     return games
