@@ -7,6 +7,7 @@
 // Run with: deno test --allow-env supabase/functions/league-counts/
 // (--allow-env: the tests set/unset ME_ALLOWED_ORIGINS per case.)
 
+import { gunzipText } from "../_shared/gzip-test-helpers.ts";
 import { buildLiveFilter, createLeagueCountsHandler, handler } from "./handler.ts";
 
 const URL_ = "https://example.supabase.co/functions/v1/league-counts";
@@ -360,4 +361,103 @@ Deno.test("AC3: Cache-Control: max-age=300 is set on 200, 500, 405, and 204 resp
       throw new Error(`expected Cache-Control: max-age=300 on ${label}, got ${cc}`);
     }
   }
+});
+
+/* ================= gzip (HIP-99) ================= */
+
+Deno.test("HIP-99: the sub-1KB counts body is never gzipped, and Cache-Control stays max-age=300", async () => {
+  await withSupabaseEnv(async () => {
+    const h = createLeagueCountsHandler({ fetchCounts: () => Promise.resolve(COUNTS) });
+    const res = await h(new Request(URL_, { headers: { "Accept-Encoding": "gzip" } }));
+    if (res.headers.has("Content-Encoding")) {
+      throw new Error(
+        `expected no Content-Encoding for a <1KB body, got ${res.headers.get("Content-Encoding")}`,
+      );
+    }
+    if (res.headers.get("Cache-Control") !== "max-age=300") {
+      throw new Error(`expected Cache-Control: max-age=300, got ${res.headers.get("Cache-Control")}`);
+    }
+    const body = JSON.parse(await res.text());
+    if (body.NBA?.active !== 3 || body.CFB?.live !== 2) {
+      throw new Error(`expected the plain counts body, got ${JSON.stringify(body)}`);
+    }
+  });
+});
+
+Deno.test("HIP-99: one cache entry serves both Accept-Encoding variants byte-identically", async () => {
+  await withSupabaseEnv(async () => {
+    let calls = 0;
+    const h = createLeagueCountsHandler({
+      fetchCounts: () => {
+        calls += 1;
+        return Promise.resolve(COUNTS);
+      },
+    });
+    // First request (with AE) populates the cache; the next two are hits,
+    // one without AE and one with it.
+    const fresh = await h(new Request(URL_, { headers: { "Accept-Encoding": "gzip" } }));
+    const cachedPlain = await h(new Request(URL_));
+    const cachedGzip = await h(new Request(URL_, { headers: { "Accept-Encoding": "gzip" } }));
+    if (calls !== 1) {
+      throw new Error(`expected the DB fetch to run once, ran ${calls} times`);
+    }
+    const [t1, t2, t3] = await Promise.all([fresh.text(), cachedPlain.text(), cachedGzip.text()]);
+    if (t1 !== t2 || t2 !== t3) {
+      throw new Error("expected identical bodies across cache and AE variants");
+    }
+    for (const res of [fresh, cachedPlain, cachedGzip]) {
+      if (res.headers.has("Content-Encoding")) {
+        throw new Error("expected no Content-Encoding on the sub-1KB counts body");
+      }
+      if (res.headers.get("Cache-Control") !== "max-age=300") {
+        throw new Error(`expected Cache-Control: max-age=300, got ${res.headers.get("Cache-Control")}`);
+      }
+    }
+  });
+});
+
+// An inflated counts payload (>=1KB serialized) to exercise the compressed
+// path — the real three-league body is ~100 bytes. Extra league keys ride the
+// same Record shape; JSON.parse keeps the stub untyped (the handler treats
+// the payload as opaque JSON).
+const BIG_COUNTS_JSON = JSON.stringify(
+  Object.fromEntries(
+    Array.from({ length: 60 }, (_, i) => [`L${i}`, { active: 100 + i, live: i % 3 }]),
+  ),
+);
+
+Deno.test("HIP-99: a >=1KB cached body is gzipped for Accept-Encoding: gzip and served plain otherwise, byte-identical after gunzip", async () => {
+  await withSupabaseEnv(async () => {
+    let calls = 0;
+    const h = createLeagueCountsHandler({
+      now: () => 1_000_000, // frozen clock: both requests hit the one cache entry
+      fetchCounts: () => {
+        calls += 1;
+        return Promise.resolve(JSON.parse(BIG_COUNTS_JSON));
+      },
+    });
+    // Fresh fetch (with AE) populates the cache compressed; the cache hit
+    // without AE must come back plain from the same uncompressed entry.
+    const gz = await h(new Request(URL_, { headers: { "Accept-Encoding": "gzip" } }));
+    if (gz.headers.get("Content-Encoding") !== "gzip") {
+      throw new Error(`expected Content-Encoding: gzip, got ${gz.headers.get("Content-Encoding")}`);
+    }
+    if (!(gz.headers.get("Vary") ?? "").includes("Accept-Encoding")) {
+      throw new Error(`expected Vary to include Accept-Encoding, got ${gz.headers.get("Vary")}`);
+    }
+    if (gz.headers.get("Cache-Control") !== "max-age=300") {
+      throw new Error(`expected Cache-Control: max-age=300, got ${gz.headers.get("Cache-Control")}`);
+    }
+    const plain = await h(new Request(URL_));
+    if (plain.headers.has("Content-Encoding")) {
+      throw new Error("expected no Content-Encoding without Accept-Encoding");
+    }
+    if (calls !== 1) {
+      throw new Error(`expected the DB fetch to run once, ran ${calls} times`);
+    }
+    const [gunzipped, plainText] = await Promise.all([gunzipText(gz), plain.text()]);
+    if (gunzipped !== plainText || plainText !== BIG_COUNTS_JSON) {
+      throw new Error("expected gunzipped and plain bodies to equal the cached counts JSON");
+    }
+  });
 });

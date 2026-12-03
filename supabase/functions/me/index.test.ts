@@ -3,7 +3,8 @@
 // Run with: deno test --allow-env supabase/functions/me/
 // (--allow-env: the tests set/unset ME_ALLOWED_ORIGINS per case.)
 
-import { handler } from "./handler.ts";
+import { BIG_PAYLOAD, gunzipText } from "../_shared/gzip-test-helpers.ts";
+import { handler, json } from "./handler.ts";
 
 const ORIGIN = "https://www.oddsbuddy.us";
 
@@ -141,4 +142,74 @@ Deno.test("GET with no x-user-token returns 401", async () => {
   if (res.status !== 401) {
     throw new Error(`expected 401 without a token, got ${res.status}`);
   }
+});
+
+/* ================= gzip (HIP-99) ================= */
+
+const GZIP_URL = "https://example.supabase.co/functions/v1/me";
+
+function withOrigins<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const previous = Deno.env.get("ME_ALLOWED_ORIGINS");
+  if (value === undefined) Deno.env.delete("ME_ALLOWED_ORIGINS");
+  else Deno.env.set("ME_ALLOWED_ORIGINS", value);
+  return fn().finally(() => {
+    if (previous === undefined) Deno.env.delete("ME_ALLOWED_ORIGINS");
+    else Deno.env.set("ME_ALLOWED_ORIGINS", previous);
+  });
+}
+
+Deno.test("HIP-99: json gzips a >=1KB body when the client accepts gzip, and gunzip is byte-identical", async () => {
+  const gz = await json(
+    BIG_PAYLOAD,
+    200,
+    new Request(GZIP_URL, { headers: { "Accept-Encoding": "gzip" } }),
+  );
+  if (gz.headers.get("Content-Encoding") !== "gzip") {
+    throw new Error(`expected Content-Encoding: gzip, got ${gz.headers.get("Content-Encoding")}`);
+  }
+  if (!(gz.headers.get("Vary") ?? "").includes("Accept-Encoding")) {
+    throw new Error(`expected Vary to include Accept-Encoding, got ${gz.headers.get("Vary")}`);
+  }
+  const plain = await json(BIG_PAYLOAD, 200, new Request(GZIP_URL));
+  if (plain.headers.has("Content-Encoding")) {
+    throw new Error("expected no Content-Encoding without Accept-Encoding");
+  }
+  const [gunzipped, plainText] = await Promise.all([gunzipText(gz), plain.text()]);
+  if (gunzipped !== plainText) {
+    throw new Error("expected gunzipped body to equal the uncompressed body");
+  }
+});
+
+Deno.test("HIP-99: json leaves a <1KB body uncompressed even with Accept-Encoding: gzip", async () => {
+  const res = await json(
+    { ok: true },
+    200,
+    new Request(GZIP_URL, { headers: { "Accept-Encoding": "gzip" } }),
+  );
+  if (res.headers.has("Content-Encoding")) {
+    throw new Error(`expected no Content-Encoding under 1KB, got ${res.headers.get("Content-Encoding")}`);
+  }
+  if (res.headers.has("Vary")) {
+    throw new Error(`expected headers untouched under 1KB, got Vary: ${res.headers.get("Vary")}`);
+  }
+  await res.body!.cancel(); // drain
+});
+
+Deno.test("HIP-99: json merges Vary: Accept-Encoding with the CORS Vary: Origin, ACAO unchanged", async () => {
+  await withOrigins(ORIGIN, async () => {
+    const res = await json(
+      BIG_PAYLOAD,
+      200,
+      new Request(GZIP_URL, { headers: { "Accept-Encoding": "gzip", Origin: ORIGIN } }),
+    );
+    if (res.headers.get("Vary") !== "Origin, Accept-Encoding") {
+      throw new Error(`expected Vary: Origin, Accept-Encoding, got ${res.headers.get("Vary")}`);
+    }
+    if (res.headers.get("Access-Control-Allow-Origin") !== ORIGIN) {
+      throw new Error(
+        `expected ACAO ${ORIGIN} unchanged, got ${res.headers.get("Access-Control-Allow-Origin")}`,
+      );
+    }
+    await res.body!.cancel(); // drain
+  });
 });
