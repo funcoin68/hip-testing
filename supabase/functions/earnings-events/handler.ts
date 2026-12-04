@@ -79,10 +79,11 @@ export interface PublicEarningsEvent {
   markets: EarningsMarket[];
 }
 
-// Whale volumes are served rounded to 2 decimals, mirroring the money rule
-// the HIP-77 migrations apply to the stored sports aggregates. Caveat: this
+// Whale volumes are served rounded to 2 decimals for display. This is NOT
+// equivalent to Postgres round(numeric, 2) on the stored aggregates: it
 // operates on binary floats, so exact-half inputs (e.g. 1.005) can round
-// differently than Postgres round(numeric, 2) — display-only, so acceptable.
+// differently than the HIP-77 migrations' numeric rounding — display-only,
+// so acceptable.
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
