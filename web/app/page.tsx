@@ -25,7 +25,7 @@ import {
   type WhaleFeedItem,
 } from '@/lib/whale-feed';
 import { leagueFromTicker } from '@/lib/ticker-league';
-import { makeTimeScale } from '@/lib/whale-chart-scale';
+import { computeChartDomain, makeTimeScale } from '@/lib/whale-chart-scale';
 import XFollowLink, { X_URL } from './x-follow-link';
 
 /* ================= types ================= */
@@ -285,18 +285,16 @@ function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
   const [hover, setHover] = useState<Hover | null>(null);
 
   const model = useMemo(() => {
-    const times = trades.map((t) => t.time).concat([game.scheduledStart]);
-    const tMin = Math.min(...times);
-    const tMax = Math.max(...times);
-    const pad = Math.max(5 * 60e3, (tMax - tMin) * 0.04);
-    const d0 = tMin - pad;
-    const d1 = tMax + pad;
-    // HIP-97: once the event is past its scheduled start (live or final),
-    // pin the start at the chart midpoint — pre-game trades compress into
-    // the left 50%, live trades spread over the right 50%. Finished games
-    // keep the split (their start is in the past); scheduled games and
-    // invalid start timestamps keep the linear full-width scale.
-    const split = Number.isFinite(game.scheduledStart) && Date.now() >= game.scheduledStart;
+    // HIP-107: upcoming events keep the legacy domain (start included,
+    // 5min/4% pad, linear). Started events snug-fit the domain to the trade
+    // times: both sides of the start -> 50/50 midpoint split with per-side
+    // 5% pads (HIP-97 preserved); one side only -> linear trade-only domain
+    // with 5% end pads, so first/last points land near the plot edges.
+    const { d0, d1, split } = computeChartDomain({
+      tradeTimes: trades.map((t) => t.time),
+      scheduledStart: game.scheduledStart,
+      started: Number.isFinite(game.scheduledStart) && Date.now() >= game.scheduledStart,
+    });
     const { X, invert } = makeTimeScale({
       d0,
       d1,
@@ -308,7 +306,9 @@ function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
     const maxAmt = Math.max(...trades.map((t) => t.amount));
     const amtMax = niceCeil(maxAmt * 1.05);
     const yA = (a: number) => (a / amtMax) * HALF;
-    const xSched = X(game.scheduledStart);
+    // HIP-107: in the trade-only (no-split) domains the scheduled start can
+    // fall outside [d0, d1]; clamp the marker to the plot edges.
+    const xSched = Math.min(Math.max(X(game.scheduledStart), CH.ML), CH.W - CH.MR);
     const step = (pts: [number, number][]) => {
       if (!pts.length) return '';
       let d = `M ${pts[0][0]} ${pts[0][1]}`;
