@@ -1081,23 +1081,59 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
 
 /* ================= WhaleAlertDialog (HIP-57) ================= */
 
-function WhaleAlertDialog({ trade, onClose }: { trade: WhaleFeedItem; onClose: () => void }) {
+function WhaleAlertDialog({
+  trade,
+  onClose,
+  onOpen,
+}: {
+  trade: WhaleFeedItem;
+  onClose: () => void;
+  onOpen?: (t: WhaleFeedItem) => void;
+}) {
   const league = leagueFromTicker(trade.market_ticker);
+  const eventTicker = eventTickerFromMarket(trade.market_ticker);
+  const body = (
+    <>
+      <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
+        {league ? `${league}: ` : ''}
+        {trade.away} @ {trade.home}
+      </p>
+      <p style={{ margin: '0 0 4px' }}>
+        <b>{trade.outcome}</b> — {fmtFull(Math.round(trade.notional_dollars))} @{' '}
+        {fmtPrice(Math.round(trade.price * 100))}
+      </p>
+      <p className="ws-timeago" style={{ margin: 0 }}>
+        {fmtTime(trade.ts_ms)} · {fmtRel(trade.ts_ms, Date.now())}
+      </p>
+    </>
+  );
   return (
     <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Whale trade alert" onClick={onClose}>
       <div className="ws-dialog" onClick={(e) => e.stopPropagation()}>
         <h3 style={{ margin: '0 0 4px' }}>Whale trade</h3>
-        <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
-          {league ? `${league}: ` : ''}
-          {trade.away} @ {trade.home}
-        </p>
-        <p style={{ margin: '0 0 4px' }}>
-          <b>{trade.outcome}</b> — {fmtFull(Math.round(trade.notional_dollars))} @{' '}
-          {fmtPrice(Math.round(trade.price * 100))}
-        </p>
-        <p className="ws-timeago" style={{ margin: 0 }}>
-          {fmtTime(trade.ts_ms)} · {fmtRel(trade.ts_ms, Date.now())}
-        </p>
+        {/* HIP-109: the alert text is the navigation target — but only when
+            the trade's event resolves from the ticker string alone. The click
+            is an in-app handler (never an <a href>), so no popout link can
+            point at an external Kalshi URL. Unresolvable alerts render the
+            same text as plain elements with zero link affordance. */}
+        {onOpen && league && eventTicker ? (
+          <div
+            className="ws-alertlink"
+            role="button"
+            tabIndex={0}
+            onClick={() => onOpen(trade)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onOpen(trade);
+              }
+            }}
+          >
+            {body}
+          </div>
+        ) : (
+          body
+        )}
         <button className="ws-x" onClick={onClose} aria-label="Close">
           ✕
         </button>
@@ -1539,15 +1575,15 @@ export default function App() {
     setPendingGame(null);
   }, []);
 
-  // HIP-108: navigate from a WHALE HISTORY row to its event view via the
-  // HIP-74 deep-link machinery. Rows whose ticker doesn't resolve render
-  // non-clickable, so the null bail here is defensive. The URL-sync effect
-  // writes ?league=...&game=<ticker> once the expansion resolves.
-  function openHistoryTrade(t: WhaleFeedItem) {
+  // HIP-108/HIP-109: navigate from a whale-trade row (WHALE HISTORY or the
+  // realtime alert popout) to its event view via the HIP-74 deep-link
+  // machinery. Rows/popouts whose ticker doesn't resolve render non-clickable,
+  // so the null bail here is defensive. The URL-sync effect writes
+  // ?league=...&game=<ticker> once the expansion resolves.
+  function navigateToTradeEvent(t: WhaleFeedItem) {
     const league = leagueFromTicker(t.market_ticker);
     const ticker = eventTickerFromMarket(t.market_ticker);
     if (!league || !ticker) return;
-    setDrawerOpen(false);
     tabRef.current = 'active';
     setTab('active');
     setExpandedGame(null);
@@ -1555,6 +1591,18 @@ export default function App() {
     historyNavRef.current = { ticker, triedFinished: false };
     setNavNonce((n) => n + 1);
     setView({ kind: 'league', league });
+  }
+
+  function openHistoryTrade(t: WhaleFeedItem) {
+    setDrawerOpen(false);
+    navigateToTradeEvent(t);
+  }
+
+  // HIP-109: same navigation from the realtime alert popout; the popout
+  // closes first so it doesn't cover the target view.
+  function openAlertTrade(t: WhaleFeedItem) {
+    setAlertTrade(null);
+    navigateToTradeEvent(t);
   }
 
   function changeTab(next: 'active' | 'finished') {
@@ -1709,7 +1757,7 @@ export default function App() {
       </nav>
 
       {authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
-      {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} />}
+      {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} onOpen={openAlertTrade} />}
       {drawerOpen && <WhaleHistoryDrawer trades={historyTrades} onClose={() => setDrawerOpen(false)} onOpenTrade={openHistoryTrade} />}
       {feedbackOpen && <FeedbackDialog onClose={() => setFeedbackOpen(false)} />}
       {menuOpen && <MobileLegalMenu onClose={() => setMenuOpen(false)} />}

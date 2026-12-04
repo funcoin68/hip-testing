@@ -415,3 +415,11 @@ a{color:inherit;text-decoration:none}
 .ws-legal .ws-legal-updated{margin-top:8px;font-family:var(--mono);font-size:11px;letter-spacing:.08em;color:var(--muted)}
 .ws-legal h2{margin-top:32px;font-family:var(--mono);font-size:15px;font-weight:600;letter-spacing:.04em;color:var(--primary)}
 .ws-legal p{margin-top:10px;font-size:14px;color:var(--muted)}
+
+/* ---------- realtime alert popout link (HIP-109) ---------- */
+/* Clickable alert text navigates in-app to the event view. Unresolvable
+   alerts get no .ws-alertlink wrapper at all, so they keep zero link
+   affordance — same rule as the WHALE HISTORY drawer rows. */
+.ws-alertlink{cursor:pointer}
+.ws-alertlink:hover p{text-decoration:underline}
+.ws-alertlink:focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:4px}
