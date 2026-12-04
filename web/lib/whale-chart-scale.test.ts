@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { makeTimeScale } from './whale-chart-scale.ts';
+import { computeChartDomain, makeTimeScale } from './whale-chart-scale.ts';
 
 // Chart geometry mirrored from web/app/page.tsx: CH.ML .. CH.W - CH.MR.
 const X_LEFT = 72;
@@ -69,4 +69,64 @@ test('invert(X(t)) ≈ t in non-split mode', () => {
   for (const t of [D0, START - 15 * 60e3, START, START + 45 * 60e3, D1]) {
     assert.ok(Math.abs(invert(X(t)) - t) < 1, `invert mismatch at ${t}`);
   }
+});
+
+// --- HIP-107: computeChartDomain snug-fit --------------------------------
+
+const PLOT_W = X_RIGHT - X_LEFT;
+const LEFT_10 = X_LEFT + PLOT_W * 0.1;
+const RIGHT_90 = X_RIGHT - PLOT_W * 0.1;
+
+test('HIP-107 upcoming event: domain is byte-identical to the legacy formula', () => {
+  const tradeTimes = [START - 90 * 60e3, START - 30 * 60e3];
+  const { d0, d1, split } = computeChartDomain({ tradeTimes, scheduledStart: START, started: false });
+  const times = tradeTimes.concat([START]);
+  const tMin = Math.min(...times);
+  const tMax = Math.max(...times);
+  const pad = Math.max(5 * 60e3, (tMax - tMin) * 0.04);
+  assert.equal(d0, tMin - pad);
+  assert.equal(d1, tMax + pad);
+  assert.equal(split, false);
+});
+
+test('HIP-107 started + post-start-only trades: first point in leftmost 10%, last in rightmost 10%', () => {
+  const tradeTimes = [START + 10 * 60e3, START + 45 * 60e3, START + 2 * 60 * 60e3];
+  const { d0, d1, split } = computeChartDomain({ tradeTimes, scheduledStart: START, started: true });
+  assert.equal(split, false);
+  const { X } = makeTimeScale({ d0, d1, scheduledStart: START, split, xLeft: X_LEFT, xRight: X_RIGHT });
+  assert.ok(X(tradeTimes[0]) <= LEFT_10, `first point at ${X(tradeTimes[0])}, want <= ${LEFT_10}`);
+  assert.ok(X(tradeTimes[tradeTimes.length - 1]) >= RIGHT_90, `last point at ${X(tradeTimes[tradeTimes.length - 1])}, want >= ${RIGHT_90}`);
+});
+
+test('HIP-107 started + trades on both sides: start pinned at midpoint, points snug in each half', () => {
+  const tradeTimes = [START - 60 * 60e3, START - 10 * 60e3, START + 20 * 60e3, START + 90 * 60e3];
+  const { d0, d1, split } = computeChartDomain({ tradeTimes, scheduledStart: START, started: true });
+  assert.equal(split, true);
+  const { X } = makeTimeScale({ d0, d1, scheduledStart: START, split, xLeft: X_LEFT, xRight: X_RIGHT });
+  assert.equal(X(START), X_MID);
+  assert.ok(X(tradeTimes[0]) <= LEFT_10, `first point at ${X(tradeTimes[0])}, want <= ${LEFT_10}`);
+  assert.ok(X(tradeTimes[tradeTimes.length - 1]) >= RIGHT_90, `last point at ${X(tradeTimes[tradeTimes.length - 1])}, want >= ${RIGHT_90}`);
+  // Live trades still occupy the right half of the chart (HIP-97 rule).
+  for (const t of tradeTimes.filter((t) => t > START)) {
+    assert.ok(X(t) >= X_MID, `live trade at ${X(t)} left of midpoint`);
+  }
+});
+
+test('HIP-107 started + pre-start-only trades: last trade in rightmost 10%', () => {
+  const tradeTimes = [START - 90 * 60e3, START - 30 * 60e3, START - 5 * 60e3];
+  const { d0, d1, split } = computeChartDomain({ tradeTimes, scheduledStart: START, started: true });
+  assert.equal(split, false);
+  const { X } = makeTimeScale({ d0, d1, scheduledStart: START, split, xLeft: X_LEFT, xRight: X_RIGHT });
+  assert.ok(X(tradeTimes[0]) <= LEFT_10, `first point at ${X(tradeTimes[0])}, want <= ${LEFT_10}`);
+  assert.ok(X(tradeTimes[tradeTimes.length - 1]) >= RIGHT_90, `last point at ${X(tradeTimes[tradeTimes.length - 1])}, want >= ${RIGHT_90}`);
+});
+
+test('HIP-107 single trade: degenerate span still yields a finite, ordered domain', () => {
+  const t = START + 15 * 60e3;
+  const { d0, d1, split } = computeChartDomain({ tradeTimes: [t], scheduledStart: START, started: true });
+  assert.equal(split, false);
+  assert.ok(Number.isFinite(d0) && Number.isFinite(d1));
+  assert.ok(d0 < d1);
+  const { X } = makeTimeScale({ d0, d1, scheduledStart: START, split, xLeft: X_LEFT, xRight: X_RIGHT });
+  assert.ok(Number.isFinite(X(t)));
 });
