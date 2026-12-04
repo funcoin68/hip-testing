@@ -2139,3 +2139,155 @@ def test_cfb_event_with_no_counterpart_on_either_scoreboard_still_warns(
     assert "no matching ESPN game for Kalshi event KXNCAAFGAME-26DEC05TEXUGA" in (
         capsys.readouterr().err
     )
+
+
+# --- HIP-106: earnings events (KXEARNINGSMENTION, per-company series) ---
+
+
+def _earnings_event(ticker: str, title: str) -> dict:
+    return {"event_ticker": ticker, "series_ticker": ticker.rsplit("-", 1)[0], "title": title}
+
+
+def _earnings_pages(events: list, market_tickers: list) -> list:
+    """Events page + one markets page per event (all markets of the event)."""
+    return [
+        {"events": events, "cursor": ""},
+        *[
+            {
+                "markets": [
+                    _market(m, "What will they say: " + m, "2027-05-25T22:00:00Z")
+                    for m in market_tickers
+                ],
+                "cursor": "",
+            }
+            for _ in events
+        ],
+    ]
+
+
+def test_earnings_league_config_has_no_espn_enrichment() -> None:
+    assert nba_scanner.EARNINGS_SERIES_TICKER == "KXEARNINGSMENTION"
+    assert nba_scanner.EARNINGS.series_ticker == "KXEARNINGSMENTION"
+    assert nba_scanner.EARNINGS.espn_enrichment is False
+    assert nba_scanner.EARNINGS.series_per_company is True
+    # The sports leagues keep ESPN enrichment and single-series fetches.
+    for league in (nba_scanner.NBA, nba_scanner.NFL, nba_scanner.CFB):
+        assert league.espn_enrichment is True
+        assert league.series_per_company is False
+
+
+def test_classify_league_matches_earnings_prefix() -> None:
+    """AC1: the earnings branch matches the bare prefix (no dash) — earnings
+    series are per company, so the company code follows the prefix."""
+    assert nba_scanner.classify_league("KXEARNINGSMENTIONNVDA-27FEB24") == "EARNINGS"
+    assert nba_scanner.classify_league("KXEARNINGSMENTIONJPM-27JAN14") == "EARNINGS"
+    # The typo'd lookalike series and the KXMENTIONEARN* family are not the
+    # prefix; neither is a bare prefix with nothing after it excluded.
+    assert nba_scanner.classify_league("KXEARNIGNSMENTIONJPM-26JAN15") is None
+    assert nba_scanner.classify_league("KXMENTIONEARNM-26JAN15") is None
+
+
+@pytest.mark.parametrize(
+    ("event_ticker", "expected"),
+    [
+        # Shapes verified 2026-12-04 against the public Kalshi API.
+        ("KXEARNINGSMENTIONNVDA-27FEB24", (date(2027, 2, 24), "NVDA")),
+        ("KXEARNINGSMENTIONJPM-27JAN14", (date(2027, 1, 14), "JPM")),
+        ("KXEARNINGSMENTIONDOLLARGENERAL-27JAN15", (date(2027, 1, 15), "DOLLARGENERAL")),
+        ("KXEARNINGSMENTIONH20-27MAR01", (date(2027, 3, 1), "H20")),  # alnum company
+        ("KXEARNINGSMENTIONNVDA-27FOO24", None),  # bad month
+        ("KXEARNINGSMENTIONNVDA-27FEB30", None),  # impossible day
+        ("KXEARNINGSMENTIONNVDA", None),  # no date segment
+        ("KXEARNINGSMENTION-27FEB24", None),  # no company
+        ("KXEARNINGSMENTIONNVDA-27FEB2", None),  # short day
+        ("KXNBAGAME-26NOV24BOSMIA", None),  # not an earnings ticker
+        (None, None),
+    ],
+)
+def test_parse_earnings_suffix(event_ticker, expected) -> None:
+    """AC1/AC3: the earnings ticker parses to (event date, company); anything
+    else is None — never a guessed date or company."""
+    assert nba_scanner._parse_earnings_suffix(event_ticker) == expected
+
+
+def test_earnings_open_events_fetch_omits_the_series_filter_and_keeps_prefix_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC1: earnings series are per company, so the fetch paginates ALL open
+    events (no series_ticker param) and keeps only prefix matches."""
+    requests = _stub_urlopen(
+        monkeypatch,
+        [
+            {
+                "events": [
+                    _earnings_event("KXEARNINGSMENTIONNVDA-27FEB24", "NVIDIA earnings"),
+                    _event("KXNBAGAME-26NOV24BOSMIA", "Celtics at Heat"),
+                    _earnings_event("KXEARNINGSMENTIONJPM-27JAN14", "JPMorgan earnings"),
+                ],
+                "cursor": "",
+            }
+        ],
+    )
+    events = nba_scanner.fetch_open_events(REST, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.EARNINGS)
+    assert [e["event_ticker"] for e in events] == [
+        "KXEARNINGSMENTIONNVDA-27FEB24",
+        "KXEARNINGSMENTIONJPM-27JAN14",
+    ]
+    assert "series_ticker=" not in requests[0].full_url
+    assert "status=open" in requests[0].full_url
+
+
+def test_earnings_discovery_parses_date_and_company_without_any_espn_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC1/AC3: earnings discovery fills event_date/company_ticker, leaves
+    away/home and every ESPN field None, and issues ZERO ESPN requests."""
+    espn_requests: list = []
+    _stub_urlopen(
+        monkeypatch,
+        _earnings_pages(
+            [_earnings_event("KXEARNINGSMENTIONNVDA-27FEB24", "What will NVIDIA say?")],
+            ["KXEARNINGSMENTIONNVDA-27FEB24-TSMC", "KXEARNINGSMENTIONNVDA-27FEB24-ELON"],
+        ),
+        espn_requests=espn_requests,
+    )
+    (record,) = nba_scanner.discover_events(
+        REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.EARNINGS
+    )
+    assert record.event_date == "2027-02-24"
+    assert record.company_ticker == "NVDA"
+    assert record.away_team is None
+    assert record.home_team is None
+    assert record.espn_start_ts is None
+    assert record.espn_status is None
+    assert record.espn_end_ts is None
+    assert [m.ticker for m in record.markets] == [
+        "KXEARNINGSMENTIONNVDA-27FEB24-TSMC",
+        "KXEARNINGSMENTIONNVDA-27FEB24-ELON",
+    ]
+    assert espn_requests == []  # no ESPN lookup, ever
+    # The kalshi.com fallback URL is built from the earnings prefix.
+    assert record.url == (
+        "https://kalshi.com/markets/kxearningsmention/kxearningsmentionnvda-27feb24"
+    )
+
+
+def test_earnings_event_with_an_unparseable_ticker_still_discovers_its_markets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An earnings ticker that does not encode a date leaves event_date and
+    company_ticker None (persistence is skipped downstream) but the event is
+    still discovered and its markets ingested."""
+    _stub_urlopen(
+        monkeypatch,
+        _earnings_pages(
+            [_earnings_event("KXEARNINGSMENTIONNVDA-SPECIAL", "Odd one out")],
+            ["KXEARNINGSMENTIONNVDA-SPECIAL-XYZ"],
+        ),
+    )
+    (record,) = nba_scanner.discover_events(
+        REST, NOW, API_KEY_ID, PRIVATE_KEY_PEM, nba_scanner.EARNINGS
+    )
+    assert record.event_date is None
+    assert record.company_ticker is None
+    assert [m.ticker for m in record.markets] == ["KXEARNINGSMENTIONNVDA-SPECIAL-XYZ"]

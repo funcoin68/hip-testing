@@ -88,6 +88,8 @@ class FakeConn:
                     row["espn_home_score"],
                     row["espn_away_score"],
                     row["league"],
+                    row["event_date"],
+                    row["company_ticker"],
                 )
         elif sql.startswith("insert into kalshi_events"):
             (
@@ -104,6 +106,8 @@ class FakeConn:
                 espn_home_score,
                 espn_away_score,
                 league,
+                event_date,
+                company_ticker,
             ) = params
             self.events[ticker] = {
                 "id": self._next_id,
@@ -120,6 +124,8 @@ class FakeConn:
                 "espn_home_score": espn_home_score,
                 "espn_away_score": espn_away_score,
                 "league": league,
+                "event_date": event_date,
+                "company_ticker": company_ticker,
                 # DB default 0 until a whale trade or the backfill writes them.
                 "whale_home_volume": Decimal(0),
                 "whale_away_volume": Decimal(0),
@@ -171,6 +177,8 @@ class FakeConn:
                 espn_home_score,
                 espn_away_score,
                 league,
+                event_date,
+                company_ticker,
                 ticker,
             ) = params
             self.events[ticker].update(
@@ -186,6 +194,8 @@ class FakeConn:
                 espn_home_score=espn_home_score,
                 espn_away_score=espn_away_score,
                 league=league,
+                event_date=event_date,
+                company_ticker=company_ticker,
             )
         elif sql.startswith("select id, event_id, market_ticker"):
             row = self.markets.get(params[0])
@@ -1383,3 +1393,81 @@ def test_set_winning_side_updates_only_the_target_row() -> None:
     persistence.set_winning_side(conn, "M-A", "YES")
     assert conn.markets["M-A"]["winning_side"] == "YES"
     assert conn.markets["M-B"]["winning_side"] is None
+
+
+# --- HIP-106: earnings events + per-market whale trades (no event aggregate) ---
+
+
+def _earnings_event_record(**overrides) -> EventRecord:
+    fields = {
+        "event_ticker": "KXEARNINGSMENTIONNVDA-27FEB24",
+        "title": "What will NVIDIA say during their next earnings call?",
+        "url": "https://kalshi.com/markets/kxearningsmention/kxearningsmentionnvda-27feb24",
+        "espn_start_ts": None,
+        "away_team": None,
+        "home_team": None,
+        "markets": (
+            MarketRecord(
+                "KXEARNINGSMENTIONNVDA-27FEB24-TSMC", "TSMC mention", "2027-05-25T22:00:00Z"
+            ),
+        ),
+        "event_date": "2027-02-24",
+        "company_ticker": "NVDA",
+    }
+    fields.update(overrides)
+    return EventRecord(**fields)
+
+
+def test_earnings_event_inserts_with_null_teams_and_earnings_fields() -> None:
+    """AC1/AC3: an earnings event persists with NULL away/home, no ESPN
+    state, and its event_date/company_ticker stored (the date as a real
+    date, so a re-ingest compares equal and stays a noop)."""
+    from datetime import date
+
+    conn = FakeConn()
+    persistence.upsert_event(conn, _earnings_event_record())
+    row = conn.events["KXEARNINGSMENTIONNVDA-27FEB24"]
+    assert row["league"] == "EARNINGS"
+    assert row["away_team"] is None
+    assert row["home_team"] is None
+    assert row["espn_start_ts"] is None
+    assert row["event_date"] == date(2027, 2, 24)
+    assert row["company_ticker"] == "NVDA"
+
+
+def test_earnings_event_reingest_is_a_noop_and_a_changed_field_updates() -> None:
+    """The read-compare-write guarantee holds for earnings rows: identical
+    re-ingest issues no write; a changed title updates in place."""
+    conn = FakeConn()
+    persistence.upsert_event(conn, _earnings_event_record())
+    conn.statements.clear()
+    persistence.upsert_event(conn, _earnings_event_record())
+    assert conn.writes("kalshi_events") == []  # noop: no UPDATE issued
+    persistence.upsert_event(conn, _earnings_event_record(title="Renamed call"))
+    assert len(conn.writes("kalshi_events")) == 1
+    assert conn.events["KXEARNINGSMENTIONNVDA-27FEB24"]["title"] == "Renamed call"
+
+
+def test_earnings_whale_trade_inserts_the_row_but_no_event_aggregate(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """AC2: a whale trade on an earnings market persists with its market
+    attribution, and NO event-level aggregate is computed or stored — the
+    skip is by design, so nothing warns."""
+    conn = FakeConn()
+    market_ticker = "KXEARNINGSMENTIONNVDA-27FEB24-TSMC"
+    event_id = persistence.upsert_event(conn, _earnings_event_record())
+    persistence.upsert_market(conn, event_id, MarketRecord(market_ticker, "TSMC mention", None))
+    conn.statements.clear()
+    trade = _aggregate_trade(market_ticker, "yes")
+    row_id = persistence.insert_whale_trade(conn, trade, Decimal("0.89"))
+    assert isinstance(row_id, int)
+    (row,) = conn.whale_trades
+    assert row["market_ticker"] == market_ticker
+    assert row["kalshi_market_id"] == conn.markets[market_ticker]["id"]
+    assert row["price_dollars"] == Decimal("0.89")
+    event_row = conn.events["KXEARNINGSMENTIONNVDA-27FEB24"]
+    assert event_row["whale_home_volume"] == Decimal("0")  # no aggregate, ever
+    assert event_row["whale_away_volume"] == Decimal("0")
+    assert conn.writes("kalshi_events") == []  # no aggregate UPDATE issued
+    assert capsys.readouterr().err == ""  # an explicit skip, not a warning
