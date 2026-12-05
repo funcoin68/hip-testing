@@ -134,7 +134,10 @@ a{color:inherit;text-decoration:none}
 @keyframes ws-spin{to{transform:rotate(360deg)}}
 
 /* ---------- game row ---------- */
-.ws-gamerow{border-bottom:1px solid var(--border)}
+/* HIP-110: on mobile (<1024px) the page is the scroller and a 56px sticky
+   header sits on top — keep deep-link scrollIntoView from landing the card
+   underneath it. Harmless on desktop, where the scroller is .ws-main. */
+.ws-gamerow{border-bottom:1px solid var(--border);scroll-margin-top:64px}
 .ws-gamerow:last-child{border-bottom:0}
 .ws-gbtn{display:grid;width:100%;grid-template-columns:auto 1fr auto;align-items:center;gap:6px 14px;padding:14px 16px;text-align:left;transition:background .15s}
 @media(min-width:640px){.ws-gbtn{grid-template-columns:110px 1fr auto auto auto;gap:0 24px;padding:14px 24px}}

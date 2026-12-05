@@ -611,7 +611,7 @@ function GameRow({
       </span>
     );
   return (
-    <div className={`ws-gamerow${open ? ' open' : ''}`}>
+    <div id={`ws-game-${game.id}`} className={`ws-gamerow${open ? ' open' : ''}`}>
       <button
         className="ws-gbtn"
         onClick={onToggle}
@@ -887,6 +887,21 @@ function LeagueView({
   // that arrive (cache or network). Captured at mount — LeagueView only
   // mounts after App's parse effect has run, so the prop is already set.
   const pendingGameRef = useRef(pendingGame);
+  // HIP-110: set only when the deep-link resolution path matches — the effect
+  // below scrolls the card once the expansion has committed. Manual toggles
+  // never set this ref, so they never scroll.
+  const scrollTargetRef = useRef<string | null>(null);
+
+  // Deep-link scroll (HIP-110): after the expansion commits, the target card
+  // exists in the DOM — scroll it into view. scrollIntoView moves only the
+  // card's scrollable ancestors (.ws-main on desktop; the page on mobile),
+  // never the sibling left-hand panel. Instant behavior keeps cold-load
+  // deterministic.
+  useEffect(() => {
+    if (!expandedGame || scrollTargetRef.current !== expandedGame) return;
+    scrollTargetRef.current = null;
+    document.getElementById(`ws-game-${expandedGame}`)?.scrollIntoView({ block: 'start', behavior: 'auto' });
+  }, [expandedGame]);
 
   // Real kalshi_events rows via the kalshi-events edge function (HIP-60);
   // the function owns the active/finished rules, so a tab change refetches.
@@ -907,7 +922,9 @@ function LeagueView({
       const pending = pendingGameRef.current;
       if (!pending) return;
       pendingGameRef.current = null;
-      onResolvePendingGame(rows.some((r) => r.event_ticker === pending) ? pending : null);
+      const matched = rows.some((r) => r.event_ticker === pending);
+      if (matched) scrollTargetRef.current = pending;
+      onResolvePendingGame(matched ? pending : null);
     };
     // Cache hit (HIP-66): render the stored rows instantly — no fetch, no
     // spinner — and skip the network entirely inside the 30s window.
