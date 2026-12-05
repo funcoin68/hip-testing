@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: 818490a · generated: 2026-12-04 · pack owner: funcoin68 -->
+<!-- source commit: 42bef6f · generated: 2026-12-05 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -22,7 +22,7 @@ Vercel dashboard only — never in the repo.
 ## 1. Module map
 - `src/kalshi_testing/` (7 files) — Application code — kalshi_testing (Python). __init__.py, auth.py, espn_backfill.py, nba_scanner.py, persistence.py, server.py, whale_volume_backfill.py
 - `src/lighter_testing/` (6 files) — Application code — lighter_testing (Python). __init__.py, api_keys.py, client.py, markets.py, order_debug.py, orders.py
-- `web/` (34 files) — Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated. .env.example, .gitignore, close-button.tsx, eslint.config.mjs, espn-status.test.ts, espn-status.ts, event-whale-trades.ts, game-result.test.ts … (+26)
+- `web/` (35 files) — Web app — Next.js + TypeScript, deployed to Vercel (root dir web/), Basic-auth gated. .env.example, .gitignore, close-button.tsx, eslint.config.mjs, espn-status.test.ts, espn-status.ts, event-whale-trades.ts, game-result.test.ts … (+27)
 - `supabase/` (37 files) — Supabase persistence layer — config.toml, migrations/, edge functions/ (wired refs in §3). .gitignore, 20261126000000_kalshi_events.sql, 20261126000100_kalshi_markets.sql, 20261127000000_whale_trades.sql, 20261127000001_kalshi_events_url.sql, 20261128000000_kalshi_markets_winning_side.sql, 20261129000000_whale_trades_kalshi_market_id.sql, 20261130000000_users_and_sessions.sql … (+29)
 - `tests/` (13 files) — pytest suite (mirrors src/). test_api_keys.py, test_client.py, test_dotenv_loading.py, test_espn_backfill.py, test_kalshi_auth.py, test_kalshi_server.py, test_markets.py, test_nba_scanner.py … (+5)
 - `scripts/` (33 files) — PIPELINE glue (stage 1-10) — not app code. _pipeline_lib.py, assemble_context.py, build_context_pack.py, build_outcome_record.py, build_review_packet.py, check_coverage_floor.py, check_diff_size.py, check_merge_eligibility.py … (+25)
@@ -88,12 +88,12 @@ Supabase Postgres is the persistence layer; there is no other database.
 
 ## 7. Hotspots & owners
 App code (most-changed first, last 90d — high churn = review carefully, keep tests close):
-- `web/app/page.tsx` — 42 commits
+- `web/app/page.tsx` — 46 commits
 - `src/kalshi_testing/nba_scanner.py` — 31 commits
 - `src/kalshi_testing/server.py` — 31 commits
 - `tests/test_nba_scanner.py` — 27 commits
+- `web/app/globals.css` — 26 commits
 - `tests/test_kalshi_server.py` — 25 commits
-- `web/app/globals.css` — 23 commits
 - `src/kalshi_testing/persistence.py` — 18 commits
 - `tests/test_persistence.py` — 17 commits
 - `supabase/config.toml` — 10 commits
@@ -105,7 +105,7 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `src/lighter_testing/client.py` — 7 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 22 commits
+- `docs/agent/onboarding-pack.md` — 23 commits
 - `.github/workflows/ci-pr-gates.yml` — 8 commits
 - `docs/agent/pack-curated.md` — 6 commits
 - `.github/workflows/stage8b-qa-evidence.yml` — 5 commits
@@ -114,6 +114,8 @@ Pipeline infrastructure (churn here = pipeline debugging, not app risk):
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-12-05 — feat(web): auto-scroll events list to linked event on ?game= deep links
+- 2026-12-04 — chore: regenerate onboarding pack (2026-12-04)
 - 2026-12-03 — feat(web): add close (X) control to terms, privacy, and methodology pages
 - 2026-12-03 — agent: address review comments (round 1)
 - 2026-12-03 — feat(web): remove Basic auth gate so the Whale Tracker site is public
@@ -132,9 +134,7 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-12-01 — fix(web): show away/home whale volumes + ratio bar on mobile game cards
 - 2026-12-01 — fix(event-whale-trades): re-export corsHeaders for index.ts
 - 2026-12-01 — feat(web): add whale logo to header and favicon
-- 2026-12-01 — feat(web): wire game expansion to event-whale-trades edge function with 20s cache
-- 2026-12-01 — feat(event-whale-trades): new edge function serving per-event yes-normalized whale trades
-- (15 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
+- (19 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
 ## 9. Open risks / known debt
 - Vercel web app (`web/`) landed 2026-11-27; stage 9b's `vercel-prod` job stays
