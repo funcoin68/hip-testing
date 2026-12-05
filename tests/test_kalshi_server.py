@@ -27,7 +27,7 @@ from test_persistence import FakeConn, _event_record
 
 import kalshi_testing  # noqa: F401  (ensures the original module object is restorable)
 from kalshi_testing import server
-from kalshi_testing.nba_scanner import CFB, NBA, NFL, EspnGame, EventRecord, MarketRecord
+from kalshi_testing.nba_scanner import CFB, EARNINGS, NBA, NFL, EspnGame, EventRecord, MarketRecord
 from kalshi_testing.server import DEFAULT_WS_URL, main
 
 API_KEY_ID = "kalshi-test-key-id"
@@ -559,8 +559,9 @@ def test_scan_receives_the_configured_api_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """HIP-23: _run authenticates the startup REST scan with the same
-    configured credentials as the WebSocket handshake. HIP-34: the startup
-    scan runs once per league (NBA, NFL, CFB), each with those credentials."""
+    configured credentials as the WebSocket handshake. HIP-34/HIP-106: the
+    startup scan runs once per league (NBA, NFL, CFB, EARNINGS), each with
+    those credentials."""
     scan_calls: list = []
 
     def recording_scan(rest_url: str, now, api_key_id: str, private_key_pem: str, league) -> list:
@@ -579,6 +580,7 @@ def test_scan_receives_the_configured_api_credentials(
         (server.DEFAULT_REST_URL, API_KEY_ID, PRIVATE_KEY, NBA),
         (server.DEFAULT_REST_URL, API_KEY_ID, PRIVATE_KEY, NFL),
         (server.DEFAULT_REST_URL, API_KEY_ID, PRIVATE_KEY, CFB),
+        (server.DEFAULT_REST_URL, API_KEY_ID, PRIVATE_KEY, EARNINGS),
     ]
 
 
@@ -638,22 +640,19 @@ def test_rescan_failure_is_logged_and_loop_continues(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
     """AC5: a failed re-scan is logged and the next scan still runs. The
-    scripted results are consumed one call per league per scan (HIP-34)."""
+    scripted results are consumed by the NBA scan; every other league scans
+    empty (HIP-34/HIP-106)."""
     scans = iter(
         [
             {"KXNBAGAME-EV1": ["MKT-A"]},  # startup: NBA
-            {"KXNBAGAME-EV1": ["MKT-A"]},  # startup: NFL
-            {},  # startup: CFB
             RuntimeError("HTTP 503"),  # re-scan 1: NBA fails
-            {"KXNBAGAME-EV1": ["MKT-A"]},  # re-scan 1: NFL
-            {},  # re-scan 1: CFB
             {"KXNBAGAME-EV1": ["MKT-A", "MKT-B"]},  # re-scan 2: NBA recovers
-            {"KXNBAGAME-EV1": ["MKT-A", "MKT-B"]},  # re-scan 2: NFL
-            {},  # re-scan 2: CFB
         ]
     )
 
-    def fake_scan(rest_url: str, now, *_credentials):
+    def fake_scan(rest_url: str, now, *credentials):
+        if credentials[-1] is not NBA:
+            return []
         # Steady state after the scripted scans: an exhausted iterator would
         # raise StopIteration, which the rescan loop retries forever.
         result = next(scans, {"KXNBAGAME-EV1": ["MKT-A", "MKT-B"]})
@@ -686,16 +685,12 @@ def test_rescan_subscribes_new_markets_and_unsubscribes_stale(
     """AC3/AC2: first scan yields {A, B}, the re-scan yields {B, C} — one
     subscribe frame for C, one unsubscribe frame for A's confirmed sid, all
     logged, and the surviving market B is left untouched. The scripted
-    results are consumed one call per league per scan (HIP-34); the NFL
-    scans return nothing here."""
+    results are consumed by the NBA scan; every other league scans empty
+    (HIP-34/HIP-106)."""
     scans = iter(
         [
             {"E": ["MKT-A", "MKT-B"]},  # startup: NBA
-            {},  # startup: NFL
-            {},  # startup: CFB
             {"E": ["MKT-B", "MKT-C"]},  # re-scan: NBA
-            {},  # re-scan: NFL
-            {},  # re-scan: CFB
         ]
     )
     confirmations = (
@@ -708,9 +703,13 @@ def test_rescan_subscribes_new_markets_and_unsubscribes_stale(
     # Steady state after the scripted scans: an exhausted iterator would
     # raise StopIteration, which the rescan loop retries forever.
     steady_state = {"E": ["MKT-B", "MKT-C"]}
-    monkeypatch.setattr(
-        server, "discover_events", lambda *args: _records(next(scans, steady_state))
-    )
+
+    def fake_scan(rest_url: str, now, *credentials):
+        if credentials[-1] is not NBA:
+            return []
+        return _records(next(scans, steady_state))
+
+    monkeypatch.setattr(server, "discover_events", fake_scan)
     monkeypatch.setattr(server.websockets, "connect", _FakeConnect(ws))
     monkeypatch.setattr(server, "_auth_headers", lambda *args: {})
     _interrupt_first_reconnect(monkeypatch)
@@ -1359,8 +1358,9 @@ def _league_record(event_ticker: str, url: str, market_ticker: str, title: str) 
 def test_scan_covers_all_leagues_and_combines_their_records(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AC: every scan discovers NBA, NFL, and CFB events; records from every
-    league are persisted to Supabase and subscribed on the WebSocket."""
+    """AC: every scan discovers NBA, NFL, CFB, and earnings events; records
+    from every league are persisted to Supabase and subscribed on the
+    WebSocket."""
     conn = FakeConn()
     nba_record = _league_record(
         "KXNBAGAME-26NOV24BOSMIA",
@@ -1380,10 +1380,12 @@ def test_scan_covers_all_leagues_and_combines_their_records(
         "M-CFB",
         "Texas vs Georgia",
     )
+    earnings_record = _earnings_record()
     records_by_league = {
         NBA.name: [nba_record],
         NFL.name: [nfl_record],
         CFB.name: [cfb_record],
+        EARNINGS.name: [earnings_record],
     }
     leagues_seen: list = []
 
@@ -1401,11 +1403,12 @@ def test_scan_covers_all_leagues_and_combines_their_records(
     _set_credentials(monkeypatch)
     rc = main()
     assert rc == 0
-    assert leagues_seen == [NBA, NFL, CFB]  # one startup scan per league
+    assert leagues_seen == [NBA, NFL, CFB, EARNINGS]  # one startup scan per league
     assert set(conn.events) == {
         "KXNBAGAME-26NOV24BOSMIA",
         "KXNFLGAME-26NOV24BUFMIA",
         "KXNCAAFGAME-26DEC05TEXUGA",
+        "KXEARNINGSMENTIONNVDA-27FEB24",
     }
     assert conn.events["KXNFLGAME-26NOV24BUFMIA"]["url"] == (
         "https://kalshi.com/markets/kxnflgame/kxnflgame-26nov24bufmia"
@@ -1413,7 +1416,13 @@ def test_scan_covers_all_leagues_and_combines_their_records(
     assert conn.events["KXNCAAFGAME-26DEC05TEXUGA"]["league"] == "CFB"
     frames = [json.loads(frame) for frame in ws.sent]
     subscribed = sorted(f["params"]["market_tickers"][0] for f in frames if f["cmd"] == "subscribe")
-    assert subscribed == ["M-CFB", "M-NBA", "M-NFL"]
+    assert subscribed == [
+        "KXEARNINGSMENTIONNVDA-27FEB24-ELON",
+        "KXEARNINGSMENTIONNVDA-27FEB24-TSMC",
+        "M-CFB",
+        "M-NBA",
+        "M-NFL",
+    ]
 
 
 def test_one_leagues_scan_failure_never_suppresses_the_other(
@@ -1817,3 +1826,153 @@ def test_live_state_poll_pass_failure_is_logged_and_the_loop_continues(
     assert waits == [1, 1, 1]  # the loop survived to run a second pass
     frames = [json.loads(frame) for frame in ws.sent]
     assert frames == []  # no markets discovered; nothing to subscribe
+
+
+# --- HIP-106: earnings ingestion (per-market whale trades, no ESPN, no feed) ---
+
+
+def _earnings_record(
+    event_date: str | None = "2027-02-24",
+    company_ticker: str | None = "NVDA",
+) -> EventRecord:
+    """An earnings EventRecord: no teams, no ESPN state; date/company from
+    the ticker (or None to simulate an unparseable ticker)."""
+    return EventRecord(
+        event_ticker="KXEARNINGSMENTIONNVDA-27FEB24",
+        title="What will NVIDIA say during their next earnings call?",
+        url="https://kalshi.com/markets/kxearningsmention/kxearningsmentionnvda-27feb24",
+        espn_start_ts=None,
+        away_team=None,
+        home_team=None,
+        markets=(
+            MarketRecord("KXEARNINGSMENTIONNVDA-27FEB24-TSMC", "TSMC mention", None),
+            MarketRecord("KXEARNINGSMENTIONNVDA-27FEB24-ELON", "Elon mention", None),
+        ),
+        event_date=event_date,
+        company_ticker=company_ticker,
+    )
+
+
+def test_earnings_event_persists_with_null_teams_and_subscribes_every_market(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC1: an earnings event persists despite NULL away/home (its identity
+    is event_date + company_ticker) and every market — zero trades or not —
+    is subscribed."""
+    conn = FakeConn()
+    ws = _RecordingWs()
+
+    def fake_scan(*args):
+        return [_earnings_record()] if args[-1] is EARNINGS else []
+
+    monkeypatch.setattr(server, "discover_events", fake_scan)
+    monkeypatch.setattr(server.websockets, "connect", _FakeConnect(ws))
+    monkeypatch.setattr(server, "_auth_headers", lambda *args: {})
+    monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
+    _interrupt_first_reconnect(monkeypatch)
+    _set_credentials(monkeypatch)
+    rc = main()
+    assert rc == 0
+    row = conn.events["KXEARNINGSMENTIONNVDA-27FEB24"]
+    assert row["league"] == "EARNINGS"
+    assert row["away_team"] is None
+    assert row["home_team"] is None
+    assert len(conn.markets) == 2
+    frames = [json.loads(frame) for frame in ws.sent]
+    subscribed = sorted(f["params"]["market_tickers"][0] for f in frames if f["cmd"] == "subscribe")
+    assert subscribed == [
+        "KXEARNINGSMENTIONNVDA-27FEB24-ELON",
+        "KXEARNINGSMENTIONNVDA-27FEB24-TSMC",
+    ]
+
+
+def test_earnings_event_without_a_parsed_date_is_skipped_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """An earnings ticker that did not parse (no event date) persists nothing
+    but still subscribes — the same rule as team-less sports tickers."""
+    conn = FakeConn()
+    ws = _RecordingWs()
+    monkeypatch.setattr(
+        server,
+        "discover_events",
+        lambda *args: [_earnings_record(event_date=None)] if args[-1] is EARNINGS else [],
+    )
+    monkeypatch.setattr(server.websockets, "connect", _FakeConnect(ws))
+    monkeypatch.setattr(server, "_auth_headers", lambda *args: {})
+    monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
+    _interrupt_first_reconnect(monkeypatch)
+    _set_credentials(monkeypatch)
+    rc = main()
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert conn.events == {}  # nothing persisted
+    assert "skipping persistence for event KXEARNINGSMENTIONNVDA-27FEB24" in captured.err
+    frames = [json.loads(frame) for frame in ws.sent]
+    subscribed = [f["params"]["market_tickers"][0] for f in frames if f["cmd"] == "subscribe"]
+    assert len(subscribed) == 2  # ingestion (subscription) is never gated on persistence
+
+
+def test_earnings_whale_trade_persists_per_market_but_is_never_broadcast(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """AC2: a whale trade on an earnings market prints and persists its row
+    attributed to that market, but is NOT broadcast to the live feed (the
+    feed's yes-normalization needs away/home teams) and no publish is even
+    attempted."""
+    conn = FakeConn()
+    market_ticker = "KXEARNINGSMENTIONNVDA-27FEB24-TSMC"
+    trade = _whale_trade(market_ticker=market_ticker)
+    _run_with_trades(monkeypatch, [trade], conn, market_ticker=market_ticker)
+    rc = main()
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "whale trade:" in captured.out
+    (row,) = conn.whale_trades
+    assert row["market_ticker"] == market_ticker
+    assert row["kalshi_market_id"] == conn.markets[market_ticker]["id"]
+    assert conn.broadcasts == []  # never published to the whale-trades channel
+    assert "whale broadcast publish failed" not in captured.err
+    event_row = conn.events["KXEARNINGSMENTIONNVDA-27FEB24"]
+    assert event_row["whale_home_volume"] == Decimal("0")  # no event aggregate
+    assert event_row["whale_away_volume"] == Decimal("0")
+
+
+def test_live_state_poll_never_fetches_espn_for_earnings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC3: the live-state loop issues no ESPN fetch for earnings — even for
+    a (hypothetical) earnings row whose espn_start_ts is set, the per-league
+    espn_enrichment guard skips the league entirely."""
+    conn = FakeConn()
+    record = EventRecord(
+        event_ticker="KXEARNINGSMENTIONNVDA-27FEB24",
+        title="t",
+        url="https://kalshi.com/markets/kxearningsmention/kxearningsmentionnvda-27feb24",
+        espn_start_ts="2020-01-01T00:00:00+00:00",  # would be poll-eligible
+        away_team=None,
+        home_team=None,
+        markets=(),
+        event_date="2027-02-24",
+        company_ticker="NVDA",
+    )
+    server.persistence.upsert_event(conn, record)
+    gate = asyncio.Event()
+    ws = _RecordingWs(empty_gate=gate)
+    waits = _gate_releasing_live_sleeper(monkeypatch, gate)
+    fetch_calls: list = []
+
+    def fake_fetch_espn_games(now, league, days):
+        fetch_calls.append(league.name)
+        return {}
+
+    _stub_market_seams(monkeypatch, {}, ws)
+    monkeypatch.setattr(server, "fetch_espn_games", fake_fetch_espn_games)
+    monkeypatch.setattr(server.persistence, "connect", lambda config: conn)
+    _interrupt_first_reconnect(monkeypatch)
+    rc = main()
+    assert rc == 0
+    assert waits == [1, 1]  # one pass ran
+    assert fetch_calls == []  # and it fetched no ESPN data for earnings
+    row = conn.events["KXEARNINGSMENTIONNVDA-27FEB24"]
+    assert row["espn_status"] is None  # no live state attached, ever

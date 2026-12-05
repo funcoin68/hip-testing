@@ -19,8 +19,9 @@ runs first — before any configuration is read):
 
 A missing or empty credential fails fast — before any connection is opened —
 with an error naming the variable. On startup the server discovers every NBA
-event (Kalshi series ``KXNBAGAME``), every NFL event (``KXNFLGAME``), and
-every college football event (``KXNCAAFGAME``) with
+event (Kalshi series ``KXNBAGAME``), every NFL event (``KXNFLGAME``), every
+college football event (``KXNCAAFGAME``), and every earnings event
+(ticker prefix ``KXEARNINGSMENTION``) with
 at least one market and subscribes to the ``trade`` channel of every
 market in those events. Every
 ``RESCAN_SECONDS`` (4 hours, measured from the end of the previous scan) a
@@ -68,6 +69,8 @@ from kalshi_testing.auth import kalshi_auth_headers
 from kalshi_testing.nba_scanner import (
     _STATUS_SCHEDULED,
     CFB,
+    EARNINGS,
+    EARNINGS_SERIES_TICKER,
     NBA,
     NFL,
     RESCAN_SECONDS,
@@ -101,7 +104,7 @@ _WS_SIGN_PATH = "/trade-api/ws/v2"
 
 # Leagues scanned every cycle: each gets its own discover_events call in its
 # own try/except, so one league's failure never suppresses the other.
-LEAGUES = (NBA, NFL, CFB)
+LEAGUES = (NBA, NFL, CFB, EARNINGS)
 
 # Fraction of raw trade payloads printed to stdout (~5% sample). Whale
 # trades always print regardless of sampling.
@@ -336,6 +339,11 @@ def _poll_live_state_once(config: KalshiConfig, db_config: DbConfig) -> None:
         # today ET: a 10:30pm ET tipoff is still live after ET midnight.
         espn_now = now - timedelta(days=1)
         for league in LEAGUES:
+            if not league.espn_enrichment:
+                # Earnings events carry no ESPN live state (HIP-106); their
+                # rows never set espn_start_ts, so they are never eligible —
+                # this guard keeps that true even if a row ever were.
+                continue
             league_tickers = tickers_by_league.get(league.name)
             if not league_tickers:
                 continue
@@ -474,12 +482,25 @@ async def _run(
 
         async def _persist_events(records: list[EventRecord]) -> None:
             """Upsert one scan's events/markets into Supabase. Failures are
-            logged to stderr and never kill the WebSocket loop; events whose
-            ticker does not encode away/home teams are skipped with a
-            warning (the events/markets tables require NOT NULL teams)."""
+            logged to stderr and never kill the WebSocket loop. The
+            persistable rule is per league: sports events need away/home
+            teams encoded in the ticker; earnings events need the event date
+            and company ticker instead (their teams stay NULL by design).
+            Anything else is skipped with a warning — the events table
+            requires the identifying fields its league carries."""
             persistable: list[EventRecord] = []
             for record in records:
-                if record.away_team and record.home_team:
+                if classify_league(record.event_ticker) == EARNINGS.name:
+                    if record.event_date and record.company_ticker:
+                        persistable.append(record)
+                    else:
+                        print(
+                            f"skipping persistence for event {record.event_ticker}: "
+                            "ticker does not encode an earnings date/company",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                elif record.away_team and record.home_team:
                     persistable.append(record)
                 else:
                     print(
@@ -531,6 +552,12 @@ async def _run(
                 return
             if row_id is None:
                 return  # skipped (no market row): not persisted, not broadcast
+            if trade.get("market_ticker", "").startswith(EARNINGS_SERIES_TICKER):
+                # Earnings whale trades persist and print but stay OUT of the
+                # live ticker/alert feed (HIP-106): the broadcast payload is
+                # yes-normalized around away/home teams, which earnings
+                # markets do not have.
+                return
             try:
                 payload = persistence.normalize_whale_trade(trade, price)
                 payload["id"] = row_id  # dedup-able id from the persisted row

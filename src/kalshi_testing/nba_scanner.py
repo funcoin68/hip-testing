@@ -1,4 +1,4 @@
-"""Discovery of Kalshi game markets (NBA, NFL, and college football) via the Kalshi demo REST API.
+"""Discovery of Kalshi markets (NBA, NFL, college football, earnings) via the Kalshi demo REST API.
 
 Pure, socket-free logic shared by the WebSocket server: paginated event and
 market fetches and per-event qualification (every open event with at least
@@ -42,6 +42,12 @@ SERIES_TICKER = "KXNBAGAME"
 NFL_SERIES_TICKER = "KXNFLGAME"
 # Kalshi series ticker for college football (NCAAF) game events.
 NCAAF_SERIES_TICKER = "KXNCAAFGAME"
+# Ticker prefix for earnings-call mention events (HIP-106). Earnings series
+# are per company — the company code follows the prefix directly, e.g.
+# KXEARNINGSMENTIONNVDA — so this is a prefix, not one series ticker.
+# Verified 2026-12-04 against the public Kalshi API: open events look like
+# KXEARNINGSMENTIONNVDA-27FEB24 (<prefix><COMPANY>-<YYMMM><DD>).
+EARNINGS_SERIES_TICKER = "KXEARNINGSMENTION"
 # ESPN's public, unsigned NBA scoreboard endpoint (log-only start-time
 # enrichment; never used to decide which markets are ingested).
 ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
@@ -214,14 +220,24 @@ class LeagueConfig:
     team-code override map (identity for codes not listed), the known
     team codes used to split the ticker's team segment (``None`` = legacy
     fixed 3+3 split, e.g. NBA), and any extra ESPN scoreboard URLs fetched
-    and merged alongside the primary one (CFB only: the FCS scoreboard)."""
+    and merged alongside the primary one (CFB only: the FCS scoreboard).
 
-    name: str  # short label for log lines ("NBA" / "NFL" / "CFB")
+    ``espn_enrichment=False`` (earnings) disables the ESPN enrichment pass
+    entirely — no ESPN request is ever made for the league, and the ticker
+    parses to (event date, company) instead of away/home teams.
+    ``series_per_company=True`` (earnings) means ``series_ticker`` is a
+    ticker PREFIX shared by many per-company series, so the open-events
+    fetch paginates every open event and keeps the prefix matches instead
+    of filtering server-side on one series."""
+
+    name: str  # short label for log lines ("NBA" / "NFL" / "CFB" / "EARNINGS")
     series_ticker: str
     espn_scoreboard_url: str
     kalshi_to_espn: dict[str, str]
     team_codes: frozenset[str] | None = None
     espn_extra_scoreboard_urls: tuple[str, ...] = ()
+    espn_enrichment: bool = True
+    series_per_company: bool = False
 
 
 NBA = LeagueConfig(
@@ -245,20 +261,34 @@ CFB = LeagueConfig(
     team_codes=_NCAAF_TEAM_CODES,
     espn_extra_scoreboard_urls=(ESPN_NCAAF_FCS_SCOREBOARD_URL,),
 )
+# Earnings events have no ESPN game: no scoreboard URL is ever fetched
+# (espn_enrichment=False) and the ticker parses to (event date, company).
+EARNINGS = LeagueConfig(
+    name="EARNINGS",
+    series_ticker=EARNINGS_SERIES_TICKER,
+    espn_scoreboard_url="",
+    kalshi_to_espn={},
+    espn_enrichment=False,
+    series_per_company=True,
+)
 
 
 def classify_league(event_ticker: str) -> str | None:
     """The ``kalshi_events.league`` value for one event ticker: "NBA" for the
     NBA game series, "NFL" for the NFL game series, "CFB" for the college
-    football game series, ``None`` otherwise.
+    football game series, "EARNINGS" for earnings-call mention events,
+    ``None`` otherwise.
 
-    ``startswith("<series>-")`` is the exact Python equivalent of the edge
-    function's old ``LIKE 'KXNBAGAME-%'`` / ``LIKE 'KXNFLGAME-%'`` rule — a
-    dash after the series is required, so a bare series ticker or a longer
-    prefix matches neither. The migration backfill
-    (``20261130000400_kalshi_events_league.sql``) replicates this rule in
-    SQL for NBA/NFL; the two must stay in lockstep. CFB postdates that
-    backfill — there are no pre-existing CFB rows, so no SQL twin is needed.
+    The sports branches use ``startswith("<series>-")`` — the exact Python
+    equivalent of the edge function's old ``LIKE 'KXNBAGAME-%'`` /
+    ``LIKE 'KXNFLGAME-%'`` rule — a dash after the series is required, so a
+    bare series ticker or a longer prefix matches neither. The migration
+    backfill (``20261130000400_kalshi_events_league.sql``) replicates this
+    rule in SQL for NBA/NFL; the two must stay in lockstep. CFB postdates
+    that backfill — there are no pre-existing CFB rows, so no SQL twin is
+    needed. The earnings branch matches the bare prefix (no dash): earnings
+    series are per company, so the company code follows the prefix directly
+    (``KXEARNINGSMENTIONNVDA-27FEB24``).
     """
     if event_ticker.startswith(SERIES_TICKER + "-"):
         return NBA.name
@@ -266,6 +296,8 @@ def classify_league(event_ticker: str) -> str | None:
         return NFL.name
     if event_ticker.startswith(NCAAF_SERIES_TICKER + "-"):
         return CFB.name
+    if event_ticker.startswith(EARNINGS_SERIES_TICKER):
+        return EARNINGS.name
     return None
 
 
@@ -307,6 +339,14 @@ class EventRecord:
     clock, and home/away score), attached only once the game is past
     ``STATUS_SCHEDULED`` — a pre-game or unmatched event keeps them ``None``,
     and a field ESPN omits is ``None`` rather than fabricated.
+
+    ``event_date`` (ISO ``YYYY-MM-DD``) and ``company_ticker`` are the
+    earnings fields (HIP-106): the earnings-call date and the company code
+    parsed from a ``KXEARNINGSMENTION<COMPANY>-<YYMMM><DD>`` ticker. They
+    stay ``None`` on sports events and on earnings events whose ticker does
+    not follow the convention — such an event is still discovered (and
+    subscribed) but skipped for persistence, exactly like a sports event
+    with no team data.
     """
 
     event_ticker: str
@@ -322,6 +362,8 @@ class EventRecord:
     espn_time_remaining: str | None = None
     espn_home_score: int | None = None
     espn_away_score: int | None = None
+    event_date: str | None = None
+    company_ticker: str | None = None
 
 
 @dataclass(frozen=True)
@@ -450,28 +492,42 @@ def fetch_open_events(
     rest_url: str, api_key_id: str, private_key_pem: str, league: LeagueConfig = NBA
 ) -> list[dict]:
     """Return every open event in the league's series, following the response
-    cursor so events are never silently truncated."""
+    cursor so events are never silently truncated.
+
+    A ``series_per_company`` league (earnings) has no single series to
+    filter on server-side — the company code is embedded in each series
+    ticker — so the fetch paginates every open event and keeps the ones
+    whose event ticker starts with the league's prefix.
+    """
     events: list[dict] = []
     cursor = ""
+    context = (
+        f"series prefix {league.series_ticker}"
+        if league.series_per_company
+        else f"series {league.series_ticker}"
+    )
     for _ in range(MAX_PAGES):
-        query = {"series_ticker": league.series_ticker, "status": "open", "limit": "200"}
+        if league.series_per_company:
+            query = {"status": "open", "limit": "200"}
+        else:
+            query = {"series_ticker": league.series_ticker, "status": "open", "limit": "200"}
         if cursor:
             query["cursor"] = cursor
         url = f"{rest_url}/events?{urllib.parse.urlencode(query)}"
-        payload = _get_json(url, f"series {league.series_ticker}", api_key_id, private_key_pem)
+        payload = _get_json(url, context, api_key_id, private_key_pem)
         for event in payload.get("events", []):
             if not isinstance(event, dict) or not event.get("event_ticker"):
-                raise EventMarketsError(
-                    f"Kalshi series {league.series_ticker} returned a malformed event entry"
-                )
+                raise EventMarketsError(f"Kalshi {context} returned a malformed event entry")
+            if league.series_per_company and not event["event_ticker"].startswith(
+                league.series_ticker
+            ):
+                continue
             events.append(event)
         cursor = payload.get("cursor") or ""
         if not cursor:
             break
     else:
-        raise EventMarketsError(
-            f"Kalshi series {league.series_ticker} pagination exceeded {MAX_PAGES} pages"
-        )
+        raise EventMarketsError(f"Kalshi {context} pagination exceeded {MAX_PAGES} pages")
     return events
 
 
@@ -631,6 +687,43 @@ def _parse_ticker_suffix(event_ticker, league: LeagueConfig = NBA) -> tuple[date
     if teams is None:
         return None
     return game_date, teams[0], teams[1]
+
+
+# Earnings event tickers (verified 2026-12-04 against the public Kalshi API)
+# look like KXEARNINGSMENTIONNVDA-27FEB24: the per-company series prefix,
+# a dash, then <YYMMM><DD> — the earnings-call date.
+_EARNINGS_DATE_SUFFIX = re.compile(r"^(\d{2})([A-Z]{3})(\d{2})$")
+_EARNINGS_COMPANY = re.compile(r"^[A-Z0-9]+$")
+
+
+def _parse_earnings_suffix(event_ticker) -> tuple[date, str] | None:
+    """Parse an earnings event ticker (``KXEARNINGSMENTION<COMPANY>-<YYMMM><DD>``,
+    e.g. ``KXEARNINGSMENTIONNVDA-27FEB24``) into the earnings-call date and
+    the company code. Returns ``None`` when the ticker does not follow the
+    convention — the caller persists nothing for it and logs a warning,
+    never guessing (the same rule as unparseable sports tickers).
+
+    Earnings tickers never go through ``_parse_ticker_suffix``: a team split
+    would fabricate away/home "teams" out of the company code.
+    """
+    if not isinstance(event_ticker, str):
+        return None
+    if not event_ticker.startswith(EARNINGS_SERIES_TICKER):
+        return None
+    company, sep, suffix = event_ticker[len(EARNINGS_SERIES_TICKER) :].rpartition("-")
+    if not sep or not company or _EARNINGS_COMPANY.fullmatch(company) is None:
+        return None
+    match = _EARNINGS_DATE_SUFFIX.match(suffix)
+    if match is None:
+        return None
+    yy, month_raw, dd = match.groups()
+    month = _MONTHS.get(month_raw)
+    if month is None:
+        return None
+    try:
+        return date(2000 + int(yy), month, int(dd)), company
+    except ValueError:
+        return None
 
 
 def _kalshi_matchup(event_ticker, league: LeagueConfig = NBA) -> tuple[date, frozenset[str]] | None:
@@ -881,8 +974,12 @@ def _attach_espn_game_info(
     clock, home/away score), while a scheduled or unmatched event keeps the
     live-state fields ``None``. No outcome of this pass changes which events
     or markets were discovered.
+
+    A league with ``espn_enrichment=False`` (earnings) returns immediately:
+    no ESPN request is ever made for it and the records pass through
+    unchanged.
     """
-    if not records:
+    if not records or not league.espn_enrichment:
         return records
     try:
         games = fetch_espn_games(now, league)
@@ -1012,11 +1109,21 @@ def discover_events(
         if not market_records:
             continue
         away_team = home_team = None
-        parsed = _parse_ticker_suffix(event_ticker, league)
-        if parsed is not None:
-            _game_date, away_raw, home_raw = parsed
-            away_team = league.kalshi_to_espn.get(away_raw, away_raw)
-            home_team = league.kalshi_to_espn.get(home_raw, home_raw)
+        event_date = company_ticker = None
+        if league.espn_enrichment:
+            parsed = _parse_ticker_suffix(event_ticker, league)
+            if parsed is not None:
+                _game_date, away_raw, home_raw = parsed
+                away_team = league.kalshi_to_espn.get(away_raw, away_raw)
+                home_team = league.kalshi_to_espn.get(home_raw, home_raw)
+        else:
+            # Earnings tickers parse to (event date, company) — never
+            # through the team split, which would fabricate away/home
+            # "teams" out of the company code.
+            earnings = _parse_earnings_suffix(event_ticker)
+            if earnings is not None:
+                day, company_ticker = earnings
+                event_date = day.isoformat()
         title = event.get("title")
         records.append(
             EventRecord(
@@ -1027,6 +1134,8 @@ def discover_events(
                 away_team=away_team,
                 home_team=home_team,
                 markets=tuple(market_records),
+                event_date=event_date,
+                company_ticker=company_ticker,
             )
         )
     if skipped:

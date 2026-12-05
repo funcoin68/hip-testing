@@ -16,6 +16,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchEventWhaleTradesCached, getCachedEventWhaleTrades } from '@/lib/event-whale-trades';
 import { mapEspnStatus, type GameStatus } from '@/lib/espn-status';
+import {
+  fetchEarningsEventsCached,
+  getCachedEarningsEvents,
+  type EarningsEventItem,
+} from '@/lib/earnings-events';
 import { gameResult } from '@/lib/game-result';
 import { fetchLeagueEventsCached, getCachedLeagueEvents, type KalshiEventItem } from '@/lib/kalshi-events';
 import { fetchLeagueCounts, type LeagueCounts } from '@/lib/league-counts';
@@ -71,7 +76,7 @@ interface User {
   timezone: string;
 }
 
-type View = { kind: 'home' } | { kind: 'league'; league: League } | { kind: 'settings' };
+type View = { kind: 'home' } | { kind: 'league'; league: League } | { kind: 'earnings' } | { kind: 'settings' };
 
 /* ============ real-event row mapping ============ */
 
@@ -1016,6 +1021,194 @@ function LeagueView({
   );
 }
 
+/* ================= Earnings (HIP-106) ================= */
+
+// event_date is a bare "YYYY-MM-DD" (a date, not an instant): format it
+// from its parts so no viewer's timezone can shift the day. An unparseable
+// value renders verbatim — never "Invalid Date".
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmtEventDate = (iso: string): string => {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d || m < 1 || m > 12 || d < 1 || d > 31) return iso;
+  return `${MONTHS_SHORT[m - 1]} ${d}, ${y}`;
+};
+
+// One expandable earnings event card: company/ticker + event date in the
+// header; expanding lists the event's markets, each with its OWN whale
+// trades/volume (no event-level aggregate exists for earnings).
+function EarningsEventRow({
+  event,
+  open,
+  onToggle,
+}: {
+  event: EarningsEventItem;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className={`ws-gamerow${open ? ' open' : ''}`}>
+      <button
+        className="ws-gbtn"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-label={`${event.company_ticker ?? event.event_ticker} earnings, ${fmtEventDate(event.event_date)}`}
+      >
+        <span className="ws-gstate">
+          <span className="ws-kick">
+            {fmtEventDate(event.event_date)}
+            <span className="ws-kick-sub">earnings call</span>
+          </span>
+        </span>
+        <span className="ws-gmid">
+          <span className="ws-mrow">
+            <b>{event.company_ticker ?? event.event_ticker}</b>
+          </span>
+        </span>
+        <span className="ws-gvol">
+          <span className="ws-timeago">
+            {event.markets.length} market{event.markets.length === 1 ? '' : 's'}
+          </span>
+        </span>
+        <span className="ws-gend">
+          {event.url && (
+            <a
+              className="ws-kbtn"
+              href={event.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+            >
+              Kalshi {Ic.ext}
+            </a>
+          )}
+          {Ic.chev}
+        </span>
+      </button>
+
+      <div className={`ws-expand${open ? ' open' : ''}`}>
+        <div className="ws-expandinner">
+          {open && (
+            <div className="ws-chartbox">
+              {event.markets.length === 0 ? (
+                <div className="ws-empty">No markets recorded for this event yet.</div>
+              ) : (
+                event.markets.map((m) => (
+                  <div key={m.market_ticker} style={{ marginBottom: 16 }}>
+                    <div className="ws-charthead">
+                      <span>{m.title}</span>
+                      <span>
+                        whale volume <b style={{ color: 'var(--live)' }}>{fmtVol(m.whale_volume)}</b>
+                      </span>
+                    </div>
+                    {m.trades.length === 0 ? (
+                      <div className="ws-empty">No whale trades recorded for this market yet.</div>
+                    ) : (
+                      m.trades.map((t) => (
+                        <div
+                          key={t.id}
+                          style={{
+                            display: 'flex',
+                            gap: 16,
+                            padding: '4px 0',
+                            fontFamily: 'var(--mono)',
+                            fontSize: 12,
+                          }}
+                        >
+                          <span className="ws-timeago">{fmtTime(t.time)}</span>
+                          <b style={{ color: t.side === 'yes' ? 'var(--live)' : 'var(--down)' }}>
+                            {t.side.toUpperCase()}
+                          </b>
+                          <span>{fmtFull(t.amount)}</span>
+                          <span className="ws-timeago">{fmtPrice(t.price)}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EarningsView() {
+  const [events, setEvents] = useState<EarningsEventItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  // Real league='EARNINGS' kalshi_events rows via the earnings-events edge
+  // function; zero rows renders the explicit empty state — never a mock
+  // fallback. 30s cache (HIP-66 pattern): a recent revisit renders with no
+  // fetch and no spinner.
+  useEffect(() => {
+    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!supabaseUrl || !anonKey) {
+      setError('Earnings feed is not configured (missing Supabase env).');
+      setLoading(false);
+      return;
+    }
+    const cached = getCachedEarningsEvents();
+    if (cached) {
+      setEvents(cached);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    fetchEarningsEventsCached(supabaseUrl, anonKey)
+      .then((rows) => {
+        if (cancelled) return;
+        setEvents(rows);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error('earnings-events fetch failed', err);
+        setError('Failed to load earnings events. Try again shortly.');
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <main className="ws-main">
+      <div className="ws-leaguehead">
+        <h2 className="ws-leaguetitle">Earnings</h2>
+        <span className="ws-timeago">Earnings-call mentions</span>
+      </div>
+      {loading && (
+        <div className="ws-spinner-wrap" role="status">
+          <span className="ws-spinner" />
+          <span className="ws-timeago">Loading earnings events…</span>
+        </div>
+      )}
+      {!loading && error && <div className="ws-empty">{error}</div>}
+      {!loading && !error && events.length === 0 && (
+        <div className="ws-empty">No earnings events ingested yet. Check back soon.</div>
+      )}
+      {!loading &&
+        !error &&
+        events.map((e) => (
+          <EarningsEventRow
+            key={e.event_ticker}
+            event={e}
+            open={expanded === e.event_ticker}
+            onToggle={() => setExpanded(expanded === e.event_ticker ? null : e.event_ticker)}
+          />
+        ))}
+    </main>
+  );
+}
+
 /* ================= Settings (FR-7) ================= */
 
 function SettingsView({ user, onSignOut }: { user: User; onSignOut: () => void }) {
@@ -1493,6 +1686,8 @@ export default function App() {
         kind: 'league',
         league: leagueParam === 'nba' ? 'NBA' : leagueParam === 'nfl' ? 'NFL' : 'CFB',
       });
+    } else if (leagueParam === 'earnings') {
+      setView({ kind: 'earnings' });
     }
     const tabParam = params.get('tab');
     if (tabParam === 'active' || tabParam === 'finished') {
@@ -1567,6 +1762,8 @@ export default function App() {
       params.set('league', view.league.toLowerCase());
       if (tab !== 'active') params.set('tab', tab);
       if (expandedGame) params.set('game', expandedGame);
+    } else if (view.kind === 'earnings') {
+      params.set('league', 'earnings');
     }
     const qs = params.toString();
     window.history.replaceState(null, '', qs ? `?${qs}` : window.location.pathname);
@@ -1657,6 +1854,9 @@ export default function App() {
         {leagueNav('NBA')}
         {leagueNav('NFL')}
         {leagueNav('CFB')}
+        <button className={`ws-navbtn${view.kind === 'earnings' ? ' active' : ''}`} onClick={() => goLeague({ kind: 'earnings' })}>
+          Earnings
+        </button>
       </>
     );
   }
@@ -1742,6 +1942,7 @@ export default function App() {
             onResolvePendingGame={resolvePendingGame}
           />
         )}
+        {view.kind === 'earnings' && <EarningsView />}
         {view.kind === 'settings' && user && <SettingsView user={user} onSignOut={doSignOut} />}
         {view.kind === 'settings' && !user && (
           <main className="ws-main">
@@ -1767,6 +1968,9 @@ export default function App() {
         </button>
         <button className={view.kind === 'league' && view.league === 'CFB' ? 'active' : ''} onClick={() => goLeague({ kind: 'league', league: 'CFB' })}>
           CFB
+        </button>
+        <button className={view.kind === 'earnings' ? 'active' : ''} onClick={() => goLeague({ kind: 'earnings' })}>
+          Earn
         </button>
         <button aria-label="More" onClick={() => setMenuOpen(true)}>
           {Ic.dots}
