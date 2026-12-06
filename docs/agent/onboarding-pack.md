@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: 42bef6f · generated: 2026-12-05 · pack owner: funcoin68 -->
+<!-- source commit: d26bcd7 · generated: 2026-12-06 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -105,7 +105,7 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `src/lighter_testing/client.py` — 7 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 23 commits
+- `docs/agent/onboarding-pack.md` — 24 commits
 - `.github/workflows/ci-pr-gates.yml` — 8 commits
 - `docs/agent/pack-curated.md` — 6 commits
 - `.github/workflows/stage8b-qa-evidence.yml` — 5 commits
@@ -114,6 +114,7 @@ Pipeline infrastructure (churn here = pipeline debugging, not app risk):
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-12-05 — chore: regenerate onboarding pack (2026-12-05)
 - 2026-12-05 — feat(web): auto-scroll events list to linked event on ?game= deep links
 - 2026-12-04 — chore: regenerate onboarding pack (2026-12-04)
 - 2026-12-03 — feat(web): add close (X) control to terms, privacy, and methodology pages
@@ -133,7 +134,6 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-12-01 — feat(web): add Vercel Web Analytics to root layout
 - 2026-12-01 — fix(web): show away/home whale volumes + ratio bar on mobile game cards
 - 2026-12-01 — fix(event-whale-trades): re-export corsHeaders for index.ts
-- 2026-12-01 — feat(web): add whale logo to header and favicon
 - (19 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
 ## 9. Open risks / known debt
