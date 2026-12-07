@@ -1,5 +1,9 @@
 env:
-  CLAUDE_CODE_EFFORT_LEVEL: high
+  # HIP-112 post-mortem (run 47916180915: 2111s agent wall time for a 2-file
+  # text change): 'high' lets the agent deliberate far past what a
+  # pinned-proposal ticket needs. Default 'medium'; set repo var
+  # CLAUDE_CODE_EFFORT_LEVEL=high for genuinely complex tickets.
+  CLAUDE_CODE_EFFORT_LEVEL: ${{ vars.CLAUDE_CODE_EFFORT_LEVEL || 'medium' }}
 
 # .github/workflows/stage5-implement.yml — stage 5: implementation on agent/* branch
 # hip-testing v2 (2026-11-25): "Run repo verification" moved AFTER Push branch +
@@ -117,9 +121,44 @@ jobs:
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
         timeout-minutes: 45
         run: |
-          claude -p --permission-mode bypassPermissions --model "${{ vars.FRONTIER_MODEL || 'kimi-for-coding' }}"             --append-system-prompt "$(cat agent/implementation-instructions.md)"             "$(cat /tmp/context.md)
+          # --output-format json: one result JSON at the end carrying
+          # duration_ms / num_turns / usage / result text — the HIP-112 run
+          # (47916180915) burned 2111s here with no record of where the time
+          # went. Stats are echoed into the job log below; a stats-parse
+          # failure never fails the step (the || fallback keeps the log).
+          RC=0
+          claude -p --permission-mode bypassPermissions \
+            --model "${{ vars.FRONTIER_MODEL || 'kimi-for-coding' }}" \
+            --output-format json \
+            --append-system-prompt "$(cat agent/implementation-instructions.md)" \
+            "$(cat /tmp/context.md)
           APPROVED PROPOSAL (your spec):
-          $(cat /tmp/proposal.md)" 2>&1 | tee /tmp/implement.log   # bug #40: tee so the empty-diff path can dump what the agent actually did
+          $(cat /tmp/proposal.md)
+
+          EFFICIENCY RULES (pipeline-enforced, HIP-112 post-mortem): the
+          proposal above is your COMPLETE spec — implement exactly it and
+          nothing more. Do not audit, refactor, or 'improve' adjacent code.
+          Do NOT run the full test suite or a web production build; CI runs
+          them on the PR. At most, run tests that directly cover a file you
+          changed. When the proposal is satisfied: write /tmp/pr_body.md and
+          END YOUR TURN immediately." > /tmp/implement.json 2>/tmp/implement.err || RC=$?
+          # bug #40: keep a human-readable log for the empty-diff evidence dump
+          python3 - <<'PY' || cp /tmp/implement.err /tmp/implement.log
+          import json, pathlib
+          raw = pathlib.Path("/tmp/implement.json").read_text()
+          s = raw.find("{")
+          try:
+              d = json.loads(raw[s:]) if s >= 0 else {}
+          except Exception:
+              d = {}
+          pathlib.Path("/tmp/implement.log").write_text(d.get("result") or raw)
+          stats = {k: d.get(k) for k in ("duration_ms", "num_turns", "total_cost_usd") if k in d}
+          print("AGENT STATS:", stats)
+          for k, v in stats.items():
+              print(f"::notice::{k}={v}")
+          PY
+          echo "claude exit code: $RC"
+          exit $RC
 
       - name: "Containment: revert any .github/ edits (bug #32)"
         if: steps.dup.outputs.exists != 'true'
@@ -193,5 +232,8 @@ jobs:
         # 3 rounds; gitleaks/scope/diff-cap failures route to humans).
         run: |
           echo "PR is open and ticket is in review; verification failure here is a fix-up signal, not discarded work."
-          ${{ vars.TEST_COMMAND || 'pytest' }}
-          ${{ vars.LINT_COMMAND || 'ruff check .' }}
+          # HIP-112 post-mortem: this full-suite duplicate added ~170s while
+          # ci-pr-gates runs the SAME checks on the PR. Default is lint-only;
+          # set repo var STAGE5_VERIFY_COMMAND (e.g. "pytest && ruff check .")
+          # to restore the old full gate for risky tickets.
+          ${{ vars.STAGE5_VERIFY_COMMAND || vars.LINT_COMMAND || 'ruff check .' }}
