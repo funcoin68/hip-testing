@@ -60,3 +60,9 @@ verify_jwt = true
 # kalshi_events via RLS.
 [functions.event-whale-trades]
 verify_jwt = true
+
+# /earnings-events: same posture as /kalshi-events — anon key as Bearer,
+# earnings events/markets/trades read from anon-readable kalshi_events/
+# kalshi_markets/whale_trades via RLS.
+[functions.earnings-events]
+verify_jwt = true

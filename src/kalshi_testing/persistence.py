@@ -1,4 +1,4 @@
-"""Supabase persistence for Kalshi events (NBA, NFL, CFB), markets, and whale trades.
+"""Supabase persistence for Kalshi events (NBA, NFL, CFB, earnings), markets, and whale trades.
 
 Configuration comes from ``SUPABASE_DB_URI`` (a libpq connection string
 without an embedded password) and ``SUPABASE_DB_PW``, loaded from the
@@ -31,12 +31,13 @@ import sys
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 from kalshi_testing.nba_scanner import (
     CFB,
+    EARNINGS_SERIES_TICKER,
     NCAAF_SERIES_TICKER,
     NFL,
     NFL_SERIES_TICKER,
@@ -68,6 +69,8 @@ _EVENT_FIELDS = (
     "espn_home_score",
     "espn_away_score",
     "league",
+    "event_date",
+    "company_ticker",
 )
 # Latest-state live columns: ordinary compared fields while the game is
 # live, frozen (stored value wins) once espn_end_ts is set.
@@ -287,6 +290,16 @@ def _iso_to_datetime(value: str | None) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+def _iso_to_date(value: str | None) -> date | None:
+    """Parse an ISO ``YYYY-MM-DD`` string for a date column (None passes
+    through). Same reason as ``_iso_to_datetime``: a stored date comes back
+    as ``datetime.date``, so the compared value must be one too or every
+    re-ingest would UPDATE the row."""
+    if not value:
+        return None
+    return date.fromisoformat(value)
+
+
 def upsert_event(conn, record: EventRecord) -> int:
     """Insert or update one ``kalshi_events`` row and return its id.
 
@@ -311,6 +324,10 @@ def upsert_event(conn, record: EventRecord) -> int:
     (``classify_league``) and rides along as an ordinary compared field: a
     pre-migration row whose stored league is still NULL gets it written on
     the next re-ingest; a matching league keeps the scan a noop.
+
+    ``event_date``/``company_ticker`` are the earnings fields (HIP-106):
+    set on earnings events, NULL on sports events — ordinary compared
+    fields either way.
     """
     new = {
         "event_ticker": record.event_ticker,
@@ -326,11 +343,14 @@ def upsert_event(conn, record: EventRecord) -> int:
         "espn_home_score": record.espn_home_score,
         "espn_away_score": record.espn_away_score,
         "league": classify_league(record.event_ticker),
+        "event_date": _iso_to_date(record.event_date),
+        "company_ticker": record.company_ticker,
     }
     row = conn.execute(
         "select id, event_ticker, title, url, espn_start_ts, away_team, home_team, "
         "espn_status, espn_end_ts, espn_period, espn_time_remaining, espn_home_score, "
-        "espn_away_score, league from kalshi_events where event_ticker = %s",
+        "espn_away_score, league, event_date, company_ticker "
+        "from kalshi_events where event_ticker = %s",
         (record.event_ticker,),
     ).fetchone()
     existing = None if row is None else dict(zip(_EVENT_FIELDS, row[1:], strict=True))
@@ -346,8 +366,8 @@ def upsert_event(conn, record: EventRecord) -> int:
             "insert into kalshi_events "
             "(event_ticker, title, url, espn_start_ts, away_team, home_team, "
             "espn_status, espn_end_ts, espn_period, espn_time_remaining, "
-            "espn_home_score, espn_away_score, league) "
-            "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning id",
+            "espn_home_score, espn_away_score, league, event_date, company_ticker) "
+            "values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) returning id",
             tuple(new[name] for name in _EVENT_FIELDS),
         ).fetchone()
         return inserted[0]
@@ -356,7 +376,8 @@ def upsert_event(conn, record: EventRecord) -> int:
             "update kalshi_events set title = %s, url = %s, espn_start_ts = %s, "
             "away_team = %s, home_team = %s, espn_status = %s, espn_end_ts = %s, "
             "espn_period = %s, espn_time_remaining = %s, espn_home_score = %s, "
-            "espn_away_score = %s, league = %s where event_ticker = %s",
+            "espn_away_score = %s, league = %s, event_date = %s, company_ticker = %s "
+            "where event_ticker = %s",
             (
                 new["title"],
                 new["url"],
@@ -370,6 +391,8 @@ def upsert_event(conn, record: EventRecord) -> int:
                 new["espn_home_score"],
                 new["espn_away_score"],
                 new["league"],
+                new["event_date"],
+                new["company_ticker"],
                 record.event_ticker,
             ),
         )
@@ -509,6 +532,12 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
     half-up by Postgres ``round(numeric, 2)`` (HIP-77: 0.005 -> 0.01,
     123.456 -> 123.46). A ticker that fails normalization still keeps its
     inserted row; only the aggregate is skipped, with a stderr warning.
+
+    Earnings markets (``KXEARNINGSMENTION`` prefix) are the explicit
+    exception (HIP-106): the trade row persists with its market attribution,
+    but NO event-level aggregate is computed or stored — per-market volumes
+    are derived from ``whale_trades`` by the earnings-events edge function.
+    The skip is by design, so it does not warn.
     """
     # Touch every trade field up front: a missing field raises KeyError
     # before any statement runs, preserving the no-partial-row guarantee.
@@ -544,6 +573,12 @@ def insert_whale_trade(conn, trade: Mapping[str, Any], price_dollars: Decimal) -
             ts_ms,
         ),
     ).fetchone()
+    if market_ticker.startswith(EARNINGS_SERIES_TICKER):
+        # HIP-106: earnings whale trades keep their per-market row but never
+        # feed an event-level aggregate — there is no away/home outcome to
+        # attribute. An explicit, quiet skip: the aggregate is out of scope
+        # for earnings by design, not a normalization failure.
+        return inserted[0]
     try:
         normalized = normalize_whale_trade(trade, price_dollars)
     except ValueError as exc:
