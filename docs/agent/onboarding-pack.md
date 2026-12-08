@@ -2,7 +2,7 @@
 <!-- GENERATED FILE — do not edit by hand. Narrative sections come from
      docs/agent/pack-curated.md; mechanical sections from git. Regenerate:
      python scripts/build_context_pack.py (nightly workflow opens the PR). -->
-<!-- source commit: 2a43006 · generated: 2026-12-07 · pack owner: funcoin68 -->
+<!-- source commit: 11957ae · generated: 2026-12-08 · pack owner: funcoin68 -->
 
 ## 0. Mission
 Lighter testnet experiments in Python. The repo is the practice vehicle
@@ -105,15 +105,16 @@ App code (most-changed first, last 90d — high churn = review carefully, keep t
 - `src/lighter_testing/client.py` — 7 commits
 
 Pipeline infrastructure (churn here = pipeline debugging, not app risk):
-- `docs/agent/onboarding-pack.md` — 25 commits
+- `docs/agent/onboarding-pack.md` — 26 commits
 - `.github/workflows/ci-pr-gates.yml` — 8 commits
+- `.github/workflows/stage5-implement.yml` — 6 commits
 - `docs/agent/pack-curated.md` — 6 commits
 - `.github/workflows/stage8b-qa-evidence.yml` — 5 commits
-- `scripts/build_context_pack.py` — 5 commits
 
 Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, risk tier 3. `.github/workflows/` is human-owned — workflow diffs from an agent are auto-reverted.
 
 ## 8. Recent decisions (rolling, last 90 days, from git log)
+- 2026-12-07 — chore: regenerate onboarding pack (2026-12-07)
 - 2026-12-06 — agent: address review comments (round 1)
 - 2026-12-06 — chore: regenerate onboarding pack (2026-12-06)
 - 2026-12-05 — chore: regenerate onboarding pack (2026-12-05)
@@ -133,8 +134,7 @@ Owner: single service `lighter-testing` (repo-registry.yaml), owner funcoin68, r
 - 2026-12-02 — chore: regenerate onboarding pack (2026-12-02)
 - 2026-12-02 — fix(web): map all mid-game ESPN statuses to live on event cards
 - 2026-12-01 — feat(web): add ET game start time with ordinal date to whale tape title
-- 2026-12-01 — feat(web): add Vercel Web Analytics to root layout
-- (21 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
+- (22 git-log entries omitted — subject contains a substring the repo bans from agent-facing docs; see `git log`)
 
 ## 9. Open risks / known debt
 - Vercel web app (`web/`) landed 2026-11-27; stage 9b's `vercel-prod` job stays
