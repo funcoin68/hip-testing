@@ -29,8 +29,8 @@ import {
   subscribeWhaleTrades,
   type WhaleFeedItem,
 } from '@/lib/whale-feed';
-import { leagueFromTicker } from '@/lib/ticker-league';
-import { makeTimeScale } from '@/lib/whale-chart-scale';
+import { eventTickerFromMarket, leagueFromTicker } from '@/lib/ticker-league';
+import { computeChartDomain, makeTimeScale } from '@/lib/whale-chart-scale';
 import XFollowLink, { X_URL } from './x-follow-link';
 
 /* ================= types ================= */
@@ -290,18 +290,16 @@ function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
   const [hover, setHover] = useState<Hover | null>(null);
 
   const model = useMemo(() => {
-    const times = trades.map((t) => t.time).concat([game.scheduledStart]);
-    const tMin = Math.min(...times);
-    const tMax = Math.max(...times);
-    const pad = Math.max(5 * 60e3, (tMax - tMin) * 0.04);
-    const d0 = tMin - pad;
-    const d1 = tMax + pad;
-    // HIP-97: once the event is past its scheduled start (live or final),
-    // pin the start at the chart midpoint — pre-game trades compress into
-    // the left 50%, live trades spread over the right 50%. Finished games
-    // keep the split (their start is in the past); scheduled games and
-    // invalid start timestamps keep the linear full-width scale.
-    const split = Number.isFinite(game.scheduledStart) && Date.now() >= game.scheduledStart;
+    // HIP-107: upcoming events keep the legacy domain (start included,
+    // 5min/4% pad, linear). Started events snug-fit the domain to the trade
+    // times: both sides of the start -> 50/50 midpoint split with per-side
+    // 5% pads (HIP-97 preserved); one side only -> linear trade-only domain
+    // with 5% end pads, so first/last points land near the plot edges.
+    const { d0, d1, split } = computeChartDomain({
+      tradeTimes: trades.map((t) => t.time),
+      scheduledStart: game.scheduledStart,
+      started: Number.isFinite(game.scheduledStart) && Date.now() >= game.scheduledStart,
+    });
     const { X, invert } = makeTimeScale({
       d0,
       d1,
@@ -313,7 +311,9 @@ function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
     const maxAmt = Math.max(...trades.map((t) => t.amount));
     const amtMax = niceCeil(maxAmt * 1.05);
     const yA = (a: number) => (a / amtMax) * HALF;
-    const xSched = X(game.scheduledStart);
+    // HIP-107: in the trade-only (no-split) domains the scheduled start can
+    // fall outside [d0, d1]; clamp the marker to the plot edges.
+    const xSched = Math.min(Math.max(X(game.scheduledStart), CH.ML), CH.W - CH.MR);
     const step = (pts: [number, number][]) => {
       if (!pts.length) return '';
       let d = `M ${pts[0][0]} ${pts[0][1]}`;
@@ -507,10 +507,11 @@ function WhaleChart({ game, trades }: { game: Game; trades: WhaleTrade[] }) {
 
 // One whale-trade row, shared by the ticker marquee and the history drawer
 // (HIP-67) so "formatted identically to the ticker" holds by construction.
-function WhaleFeedRow({ t }: { t: WhaleFeedItem }) {
+function WhaleFeedRow({ t, onOpen }: { t: WhaleFeedItem; onOpen?: (t: WhaleFeedItem) => void }) {
   const league = leagueFromTicker(t.market_ticker);
-  return (
-    <div className="ws-tickitem">
+  const eventTicker = eventTickerFromMarket(t.market_ticker);
+  const inner = (
+    <>
       <span className="ws-dot" style={{ background: t.outcome === t.home ? 'var(--home)' : 'var(--away)' }} />
       <span>
         {league ? `${league}: ` : ''}
@@ -518,7 +519,33 @@ function WhaleFeedRow({ t }: { t: WhaleFeedItem }) {
       </span>
       <b className={t.outcome === t.home ? 'ws-c-home' : 'ws-c-away'}>{t.outcome}</b>
       <span>{fmtFull(Math.round(t.notional_dollars))} @ {fmtPrice(Math.round(t.price * 100))}</span>
-      <span className="ws-timeago">{fmtRel(t.ts_ms, Date.now())}</span>
+      {/* suppressHydrationWarning (HIP-111): server and client Date.now() can
+          straddle a minute boundary; the value self-corrects on the first
+          client render/refetch. */}
+      <span className="ws-timeago" suppressHydrationWarning>{fmtRel(t.ts_ms, Date.now())}</span>
+    </>
+  );
+  // HIP-108: in WHALE HISTORY the whole row is the navigation target — but
+  // only when the trade's event resolves from the ticker string alone
+  // (league prefix + derivable event ticker). Unresolvable rows render the
+  // plain div with zero link affordance, as does the marquee (no onOpen).
+  if (!onOpen || !league || !eventTicker) {
+    return <div className="ws-tickitem">{inner}</div>;
+  }
+  return (
+    <div
+      className="ws-tickitem ws-tickitem-link"
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpen(t)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpen(t);
+        }
+      }}
+    >
+      {inner}
     </div>
   );
 }
@@ -592,7 +619,7 @@ function GameRow({
       </span>
     );
   return (
-    <div className={`ws-gamerow${open ? ' open' : ''}`}>
+    <div id={`ws-game-${game.id}`} className={`ws-gamerow${open ? ' open' : ''}`}>
       <button
         className="ws-gbtn"
         onClick={onToggle}
@@ -784,7 +811,7 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
           WhaleSonar tracks large Kalshi trades on sports events — every trade stamped, sized and
           priced on one tape. Expand any game to see when money moved and how much.
         </p>
-        <XFollowLink />
+        <XFollowLink label="Follow us at @OddsBuddyUS" />
         <a href="mailto:support@oddsbuddy.us" className="ws-mail">
           Contact us support@oddsbuddy.us
         </a>
@@ -868,6 +895,21 @@ function LeagueView({
   // that arrive (cache or network). Captured at mount — LeagueView only
   // mounts after App's parse effect has run, so the prop is already set.
   const pendingGameRef = useRef(pendingGame);
+  // HIP-110: set only when the deep-link resolution path matches — the effect
+  // below scrolls the card once the expansion has committed. Manual toggles
+  // never set this ref, so they never scroll.
+  const scrollTargetRef = useRef<string | null>(null);
+
+  // Deep-link scroll (HIP-110): after the expansion commits, the target card
+  // exists in the DOM — scroll it into view. scrollIntoView moves only the
+  // card's scrollable ancestors (.ws-main on desktop; the page on mobile),
+  // never the sibling left-hand panel. Instant behavior keeps cold-load
+  // deterministic.
+  useEffect(() => {
+    if (!expandedGame || scrollTargetRef.current !== expandedGame) return;
+    scrollTargetRef.current = null;
+    document.getElementById(`ws-game-${expandedGame}`)?.scrollIntoView({ block: 'start', behavior: 'auto' });
+  }, [expandedGame]);
 
   // Real kalshi_events rows via the kalshi-events edge function (HIP-60);
   // the function owns the active/finished rules, so a tab change refetches.
@@ -888,7 +930,9 @@ function LeagueView({
       const pending = pendingGameRef.current;
       if (!pending) return;
       pendingGameRef.current = null;
-      onResolvePendingGame(rows.some((r) => r.event_ticker === pending) ? pending : null);
+      const matched = rows.some((r) => r.event_ticker === pending);
+      if (matched) scrollTargetRef.current = pending;
+      onResolvePendingGame(matched ? pending : null);
     };
     // Cache hit (HIP-66): render the stored rows instantly — no fetch, no
     // spinner — and skip the network entirely inside the 30s window.
@@ -1250,23 +1294,59 @@ function AuthDialog({ onClose }: { onClose: () => void }) {
 
 /* ================= WhaleAlertDialog (HIP-57) ================= */
 
-function WhaleAlertDialog({ trade, onClose }: { trade: WhaleFeedItem; onClose: () => void }) {
+function WhaleAlertDialog({
+  trade,
+  onClose,
+  onOpen,
+}: {
+  trade: WhaleFeedItem;
+  onClose: () => void;
+  onOpen?: (t: WhaleFeedItem) => void;
+}) {
   const league = leagueFromTicker(trade.market_ticker);
+  const eventTicker = eventTickerFromMarket(trade.market_ticker);
+  const body = (
+    <>
+      <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
+        {league ? `${league}: ` : ''}
+        {trade.away} @ {trade.home}
+      </p>
+      <p style={{ margin: '0 0 4px' }}>
+        <b>{trade.outcome}</b> — {fmtFull(Math.round(trade.notional_dollars))} @{' '}
+        {fmtPrice(Math.round(trade.price * 100))}
+      </p>
+      <p className="ws-timeago" style={{ margin: 0 }}>
+        {fmtTime(trade.ts_ms)} · {fmtRel(trade.ts_ms, Date.now())}
+      </p>
+    </>
+  );
   return (
     <div className="ws-overlay" role="dialog" aria-modal="true" aria-label="Whale trade alert" onClick={onClose}>
       <div className="ws-dialog" onClick={(e) => e.stopPropagation()}>
         <h3 style={{ margin: '0 0 4px' }}>Whale trade</h3>
-        <p className="ws-timeago" style={{ margin: '0 0 16px' }}>
-          {league ? `${league}: ` : ''}
-          {trade.away} @ {trade.home}
-        </p>
-        <p style={{ margin: '0 0 4px' }}>
-          <b>{trade.outcome}</b> — {fmtFull(Math.round(trade.notional_dollars))} @{' '}
-          {fmtPrice(Math.round(trade.price * 100))}
-        </p>
-        <p className="ws-timeago" style={{ margin: 0 }}>
-          {fmtTime(trade.ts_ms)} · {fmtRel(trade.ts_ms, Date.now())}
-        </p>
+        {/* HIP-109: the alert text is the navigation target — but only when
+            the trade's event resolves from the ticker string alone. The click
+            is an in-app handler (never an <a href>), so no popout link can
+            point at an external Kalshi URL. Unresolvable alerts render the
+            same text as plain elements with zero link affordance. */}
+        {onOpen && league && eventTicker ? (
+          <div
+            className="ws-alertlink"
+            role="button"
+            tabIndex={0}
+            onClick={() => onOpen(trade)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onOpen(trade);
+              }
+            }}
+          >
+            {body}
+          </div>
+        ) : (
+          body
+        )}
         <button className="ws-x" onClick={onClose} aria-label="Close">
           ✕
         </button>
@@ -1390,7 +1470,17 @@ function MobileLegalMenu({ onClose }: { onClose: () => void }) {
 // content. Pure UI over in-memory state — opening/closing issues no network
 // requests, and a page reload clears the list. Closes only via the X button,
 // a backdrop click, or Escape; it never auto-closes.
-function WhaleHistoryDrawer({ trades, onClose }: { trades: WhaleFeedItem[]; onClose: () => void }) {
+function WhaleHistoryDrawer({
+  trades,
+  onClose,
+  onOpenTrade,
+}: {
+  trades: WhaleFeedItem[];
+  onClose: () => void;
+  // HIP-108: row click navigates to the trade's event (rows whose ticker
+  // doesn't resolve render non-clickable inside WhaleFeedRow).
+  onOpenTrade: (t: WhaleFeedItem) => void;
+}) {
   // Slide in on mount: render off-canvas, then flip to .open on the next
   // frame so the CSS transform transition runs.
   const [open, setOpen] = useState(false);
@@ -1419,7 +1509,7 @@ function WhaleHistoryDrawer({ trades, onClose }: { trades: WhaleFeedItem[]; onCl
           <div className="ws-empty">No whale trades observed yet this session.</div>
         ) : (
           <div className="ws-drawer-list">
-            {trades.map((t) => <WhaleFeedRow key={t.id} t={t} />)}
+            {trades.map((t) => <WhaleFeedRow key={t.id} t={t} onOpen={onOpenTrade} />)}
           </div>
         )}
       </aside>
@@ -1457,6 +1547,18 @@ export default function App() {
   // only, so a page reload clears it.
   const [historyTrades, setHistoryTrades] = useState<WhaleFeedItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  // HIP-108: monotonic key remounting LeagueView on a drawer navigation —
+  // LeagueView captures pendingGame in a ref at mount only, so a click while
+  // already on that league view needs a remount to re-arm resolution.
+  const [navNonce, setNavNonce] = useState(0);
+  // HIP-108: the in-flight drawer navigation. A ref, not state — nothing
+  // renders from it, and resolvePendingGame (a stable useCallback) must read
+  // the current value without a stale closure. triedFinished bounds the
+  // Finished-tab retry to once.
+  const historyNavRef = useRef<{ ticker: string; triedFinished: boolean } | null>(null);
+  // Mirrors `tab` for the same stale-closure reason; updated synchronously at
+  // every setTab call site reachable while a drawer navigation is in flight.
+  const tabRef = useRef(tab);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -1591,7 +1693,10 @@ export default function App() {
       setView({ kind: 'earnings' });
     }
     const tabParam = params.get('tab');
-    if (tabParam === 'active' || tabParam === 'finished') setTab(tabParam);
+    if (tabParam === 'active' || tabParam === 'finished') {
+      tabRef.current = tabParam;
+      setTab(tabParam);
+    }
     const gameParam = params.get('game');
     if (gameParam) setPendingGame(gameParam);
     fetch('/api/me')
@@ -1670,11 +1775,55 @@ export default function App() {
   // LeagueView validates the deep-linked ?game= ticker against fetched rows
   // and reports the outcome here: expand on a match, drop silently otherwise.
   const resolvePendingGame = useCallback((ticker: string | null) => {
+    const nav = historyNavRef.current;
+    // HIP-108: a drawer navigation that misses on Active may be a game that
+    // finished mid-session — retry once on the Finished tab before dropping.
+    if (ticker === null && nav && !nav.triedFinished && tabRef.current === 'active') {
+      historyNavRef.current = { ticker: nav.ticker, triedFinished: true };
+      tabRef.current = 'finished';
+      setTab('finished');
+      // pendingGame stays armed with nav.ticker; the navNonce bump remounts
+      // LeagueView so it re-captures and resolves against Finished rows.
+      setNavNonce((n) => n + 1);
+      return;
+    }
+    historyNavRef.current = null;
     setExpandedGame(ticker);
     setPendingGame(null);
   }, []);
 
+  // HIP-108/HIP-109: navigate from a whale-trade row (WHALE HISTORY or the
+  // realtime alert popout) to its event view via the HIP-74 deep-link
+  // machinery. Rows/popouts whose ticker doesn't resolve render non-clickable,
+  // so the null bail here is defensive. The URL-sync effect writes
+  // ?league=...&game=<ticker> once the expansion resolves.
+  function navigateToTradeEvent(t: WhaleFeedItem) {
+    const league = leagueFromTicker(t.market_ticker);
+    const ticker = eventTickerFromMarket(t.market_ticker);
+    if (!league || !ticker) return;
+    tabRef.current = 'active';
+    setTab('active');
+    setExpandedGame(null);
+    setPendingGame(ticker);
+    historyNavRef.current = { ticker, triedFinished: false };
+    setNavNonce((n) => n + 1);
+    setView({ kind: 'league', league });
+  }
+
+  function openHistoryTrade(t: WhaleFeedItem) {
+    setDrawerOpen(false);
+    navigateToTradeEvent(t);
+  }
+
+  // HIP-109: same navigation from the realtime alert popout; the popout
+  // closes first so it doesn't cover the target view.
+  function openAlertTrade(t: WhaleFeedItem) {
+    setAlertTrade(null);
+    navigateToTradeEvent(t);
+  }
+
   function changeTab(next: 'active' | 'finished') {
+    tabRef.current = next;
     setTab(next);
     setExpandedGame(null); // the expanded card belongs to the old tab's list
   }
@@ -1715,13 +1864,9 @@ export default function App() {
     );
   }
 
-  if (!mounted) {
-    return (
-      <div className="ws-loading">
-        <span className="ws-logo">◈</span> WHALESONAR — <span className="ws-pulse-dot" /> loading tape…
-      </div>
-    );
-  }
+  // HIP-111: no `!mounted` spinner gate — the real tree renders on the
+  // server (hero + explainer + seeded ticker rows are in the HTML). The
+  // `mounted` state stays as the URL-sync effect's first-pass gate.
 
   return (
     <div className="ws-app">
@@ -1783,6 +1928,7 @@ export default function App() {
         {view.kind === 'home' && <HomeView goLeague={goLeague} />}
         {view.kind === 'league' && (
           <LeagueView
+            key={navNonce}
             league={view.league}
             tab={tab}
             expandedGame={expandedGame}
@@ -1831,8 +1977,8 @@ export default function App() {
       </nav>
 
       {authOpen && <AuthDialog onClose={() => setAuthOpen(false)} />}
-      {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} />}
-      {drawerOpen && <WhaleHistoryDrawer trades={historyTrades} onClose={() => setDrawerOpen(false)} />}
+      {alertTrade && <WhaleAlertDialog trade={alertTrade} onClose={() => setAlertTrade(null)} onOpen={openAlertTrade} />}
+      {drawerOpen && <WhaleHistoryDrawer trades={historyTrades} onClose={() => setDrawerOpen(false)} onOpenTrade={openHistoryTrade} />}
       {feedbackOpen && <FeedbackDialog onClose={() => setFeedbackOpen(false)} />}
       {menuOpen && <MobileLegalMenu onClose={() => setMenuOpen(false)} />}
     </div>

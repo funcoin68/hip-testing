@@ -40,3 +40,47 @@ export function makeTimeScale({ d0, d1, scheduledStart, split, xLeft, xRight }: 
         : scheduledStart + ((x - xMid) / (xRight - xMid)) * (d1 - scheduledStart),
   };
 }
+
+// HIP-107: x-domain for the whale chart. Upcoming events keep the pre-HIP-107
+// formula exactly (scheduledStart included, pad = max(5min, 4% of span),
+// linear scale). Once the event has started, the domain hugs the trade times
+// so no dead half-chart appears when the tape sits on one side of the start:
+// - trades on both sides of the start: per-side 5% pads with split=true, so
+//   the scheduled start stays pinned at the midpoint and first/last points
+//   land ~4.8% into their half of the plot.
+// - trades on only one side: linear trade-only domain with a 5%-of-span pad
+//   on each end, split=false.
+// Degenerate spans (single trade) fall back to a fixed 60s pad so d0 < d1.
+export interface ChartDomainOptions {
+  tradeTimes: number[]; // epoch ms of every trade
+  scheduledStart: number; // epoch ms (may be NaN for invalid starts)
+  started: boolean; // event is past its scheduled start (live or final)
+}
+
+export interface ChartDomain {
+  d0: number; // domain start (epoch ms)
+  d1: number; // domain end (epoch ms)
+  split: boolean; // 50/50 midpoint split on/off
+}
+
+const DEGENERATE_PAD = 60e3;
+
+export function computeChartDomain({ tradeTimes, scheduledStart, started }: ChartDomainOptions): ChartDomain {
+  if (!started) {
+    const times = tradeTimes.concat([scheduledStart]);
+    const tMin = Math.min(...times);
+    const tMax = Math.max(...times);
+    const pad = Math.max(5 * 60e3, (tMax - tMin) * 0.04);
+    return { d0: tMin - pad, d1: tMax + pad, split: false };
+  }
+  const tMin = Math.min(...tradeTimes);
+  const tMax = Math.max(...tradeTimes);
+  if (tMin < scheduledStart && tMax > scheduledStart) {
+    const leftSpan = scheduledStart - tMin;
+    const rightSpan = tMax - scheduledStart;
+    return { d0: tMin - leftSpan * 0.05, d1: tMax + rightSpan * 0.05, split: true };
+  }
+  const span = tMax - tMin;
+  const pad = span > 0 ? span * 0.05 : DEGENERATE_PAD;
+  return { d0: tMin - pad, d1: tMax + pad, split: false };
+}
