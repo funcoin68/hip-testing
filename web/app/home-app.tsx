@@ -806,7 +806,7 @@ function HomeView({ goLeague }: { goLeague: (v: View) => void }) {
           WhaleSonar tracks large Kalshi trades on sports events — every trade stamped, sized and
           priced on one tape. Expand any game to see when money moved and how much.
         </p>
-        <XFollowLink label="Follow us at @OddsBuddyUS" />
+        <XFollowLink />
         <a href="mailto:support@oddsbuddy.us" className="ws-mail">
           Contact us support@oddsbuddy.us
         </a>
@@ -1264,7 +1264,7 @@ function MobileLegalMenu({ onClose }: { onClose: () => void }) {
           role="menuitem"
           onClick={onClose}
         >
-          Follow @oddsbuddy_us on X
+          @oddsbuddy_us
         </a>
       </div>
     </>
